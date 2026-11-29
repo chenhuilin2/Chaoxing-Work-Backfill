@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "rootDir": "src",
+    "outDir": ".tmp/test/src",
+    "removeComments": true,
+    "noEmitOnError": true
+  },
+  "include": ["src/**/*.ts"]
+}

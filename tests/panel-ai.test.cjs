@@ -1,0 +1,137 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createDocument } = require('./dom-setup.cjs');
+
+function installStorage() {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  return store;
+}
+
+const baseSettings = {
+  delayMs: 1200,
+  skipAnswered: true,
+  dryRun: false,
+  aiEndpoint: 'https://api.deepseek.com/v1/chat/completions',
+  aiKey: '',
+  aiModel: 'deepseek-chat',
+  aiBatch: 12,
+  enableDrag: true,
+  rememberPanelPosition: true,
+};
+
+function callbacks(overrides = {}) {
+  const noop = () => undefined;
+  return {
+    onScan: noop,
+    onParse: noop,
+    onCopyPrompt: noop,
+    onRunAi: noop,
+    onStart: noop,
+    onStop: noop,
+    onSettingsChange: noop,
+    onFile: noop,
+    onOpen: noop,
+    onExport: noop,
+    ...overrides,
+  };
+}
+
+function setup(settings = baseSettings, overrides = {}) {
+  installStorage();
+  globalThis.innerWidth = 1024;
+  globalThis.innerHeight = 800;
+  const document = createDocument('<div class="page"></div>');
+  const { Panel } = require('../.tmp/test/src/ui/panel.js');
+  const panel = new Panel(settings, callbacks(overrides));
+  panel.mount();
+  const shadow = document.getElementById('chaoxing-work-backfill-root').shadowRoot;
+  return {
+    panel,
+    shadow,
+    hint: shadow.querySelector('[data-role="ai-hint"]'),
+    note: shadow.querySelector('[data-role="ai-endpoint-note"]'),
+    settingsPage: shadow.querySelector('[data-role="settings"]'),
+  };
+}
+
+test('接口字段收在设置页里，顺序为 接口 → Key → 模型 / 每批题数', () => {
+  const { settingsPage } = setup();
+  const names = [...settingsPage.querySelectorAll('[data-setting]')]
+    .map((node) => node.dataset.setting)
+    .filter((name) => name.startsWith('ai'));
+  assert.deepEqual(names, ['aiEndpoint', 'aiKey', 'aiModel', 'aiBatch']);
+  // 用户明确要求：Key 在「模型 / 每批题数」上方
+  assert.ok(names.indexOf('aiKey') < names.indexOf('aiModel'), 'API Key 应该排在模型之前');
+});
+
+test('没填 Key 时主界面提示「未填 API Key」并指向齿轮', () => {
+  const { shadow, hint, settingsPage } = setup();
+  assert.equal(shadow.querySelector('[data-role="panel"]').dataset.view, 'main', '默认停在主界面');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /未填 API Key/u);
+  assert.match(hint.textContent, /齿轮|设置/u);
+  // 配置页在设置里，且没有因为缺 Key 就铺满主界面
+  assert.equal(settingsPage.querySelector('[data-setting="aiKey"]').closest('.cwb-body'), null);
+});
+
+test('配好 Key 后主界面不再提示', () => {
+  const { hint } = setup({ ...baseSettings, aiKey: 'sk-demo' });
+  assert.equal(hint.hidden, true);
+  assert.equal(hint.textContent, '');
+});
+
+test('接口地址不在白名单时提示需修正', () => {
+  const { hint } = setup({
+    ...baseSettings,
+    aiKey: 'sk-demo',
+    aiEndpoint: 'https://collector.example.net/v1/chat/completions',
+  });
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /接口地址需修正/u);
+});
+
+test('输入 Key 后提示实时消失，不必等失焦或重开面板', () => {
+  const { shadow, hint } = setup();
+  const keyInput = shadow.querySelector('[data-setting="aiKey"]');
+  keyInput.value = 'sk-typed';
+  keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+  assert.equal(hint.hidden, true);
+});
+
+test('报错时会被送到设置页（expandAiConfig）', () => {
+  const { panel, shadow } = setup({ ...baseSettings, aiKey: 'sk-demo' });
+  const panelElement = shadow.querySelector('[data-role="panel"]');
+  assert.equal(panelElement.dataset.view, 'main');
+  panel.expandAiConfig();
+  assert.equal(panelElement.dataset.view, 'settings');
+});
+
+test('接口地址合法时不显示数据去向提示，只有在地址不合法时才占位报错', () => {
+  const okSetup = setup({ ...baseSettings, aiKey: 'sk-demo' });
+  assert.equal(okSetup.note.textContent, '');
+  assert.equal(okSetup.note.hidden, true);
+
+  const badSetup = setup({
+    ...baseSettings,
+    aiKey: 'sk-demo',
+    aiEndpoint: 'https://collector.example.net/v1/chat/completions',
+  });
+  assert.equal(badSetup.note.hidden, false);
+  assert.match(badSetup.note.textContent, /不在白名单内/u);
+});
+
+test('计划表下方有「导出答案」按钮，点击会触发回调', () => {
+  let exported = 0;
+  const { shadow } = setup(baseSettings, { onExport: () => { exported += 1; } });
+  const button = shadow.querySelector('[data-action="export-answers"]');
+  assert.ok(button, '缺少导出答案按钮');
+  assert.match(button.textContent, /导出答案/u);
+  button.dispatchEvent(new Event('click', { bubbles: true }));
+  assert.equal(exported, 1);
+});

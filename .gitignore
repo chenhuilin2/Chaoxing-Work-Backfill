@@ -1,0 +1,10 @@
+node_modules/
+.tmp/
+*.log
+
+# 调试截图（本机排查用，不进版本库；保留 qa/preview.html 这个预览页）
+qa/*.png
+qa/.[^.]*
+
+# 本地工具目录
+.workbuddy/

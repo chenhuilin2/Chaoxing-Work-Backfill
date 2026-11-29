@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>学习通答题页 · 面板预览</title>
+<style>
+  /* 复刻学习通答题页：页面整体 zoom 1.5，这正是面板被放大的原因 */
+  html, body { margin: 0; padding: 0; background: #f2f3f5; }
+  body { zoom: 1.5; font-family: "Microsoft YaHei", sans-serif; color: #333; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 80px; }
+  h3 { font-size: 15px; margin: 20px 0 10px; }
+  .q { background: #fff; padding: 12px; border-radius: 6px; margin-bottom: 10px; }
+  .q p { margin: 6px 0; font-size: 14px; }
+  .q li { list-style: none; margin: 6px 0; font-size: 14px; }
+  /* 模拟「题目导出」脚本的竖排入口 */
+</style>
+</head>
+<body>
+<div id="chaoxing-work-export-root"></div>
+<script>
+  (function () {
+    var host = document.getElementById('chaoxing-work-export-root');
+    var shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<style>button{position:fixed;right:12px;top:90px;width:40px;padding:12px 6px;border-radius:10px;' +
+      'background:#2563eb;color:#fff;writing-mode:vertical-rl;text-align:center;letter-spacing:4px;' +
+      'font-size:13px;border:none;font-family:inherit}</style>' +
+      '<button class="cwe-launcher" type="button">提题目导出</button>';
+  })();
+</script>
+<div class="wrap">
+  <div id="ZyBottom">
+    <h3 class="newTestType">一. 单选题（共2题）</h3>
+    <div class="singleQuesId" id="question111111111" data="111111111">
+      <div class="TiMu newTiMu" data="0">
+        <div class="Zy_TItle clearfix"><i class="fl">1</i>
+          <div class="clearfix fontLabel"><span class="newZy_TItle">【单选题】</span>马克思主义中国化的第一个理论成果是（）。</div>
+        </div>
+        <div class="clearfix"><ul class="Zy_ulTop">
+          <li onclick="addChoice(this);" qid="111111111" qtype="0" role="radio"><label><span class="num_option choice111111111" data="A">A</span></label><a class="after">邓小平理论</a></li>
+          <li onclick="addChoice(this);" qid="111111111" qtype="0" role="radio"><label><span class="num_option choice111111111" data="B">B</span></label><a class="after">毛泽东思想</a></li>
+          <li onclick="addChoice(this);" qid="111111111" qtype="0" role="radio"><label><span class="num_option choice111111111" data="C">C</span></label><a class="after">三个代表重要思想</a></li>
+          <li onclick="addChoice(this);" qid="111111111" qtype="0" role="radio"><label><span class="num_option choice111111111" data="D">D</span></label><a class="after">科学发展观</a></li>
+        </ul><input type="hidden" id="answer111111111" name="answer111111111" value=""></div>
+      </div>
+    </div>
+    <div class="singleQuesId" id="question222222222" data="222222222">
+      <div class="TiMu newTiMu" data="2">
+        <div class="Zy_TItle clearfix"><i class="fl">2</i>
+          <div class="clearfix fontLabel"><span class="newZy_TItle">【填空题】</span>静态链表用____描述链式存储结构。</div>
+        </div>
+        <div class="clearfix">
+          <input type="text" id="answerEditor2222222221" name="answerEditor2222222221" style="width:200px" />
+          <a href="javascript:;" onclick="saveQuestion('222222222','2222222221');">保存</a>
+        </div>
+      </div>
+    </div>
+    <h3 class="newTestType">二. 判断题（共1题）</h3>
+    <div class="singleQuesId" id="question333333333" data="333333333">
+      <div class="TiMu newTiMu" data="3">
+        <div class="Zy_TItle clearfix"><i class="fl">3</i>
+          <div class="clearfix fontLabel"><span class="newZy_TItle">【判断题】</span>中国共产党是中国工人阶级的先锋队。</div>
+        </div>
+        <div class="clearfix"><ul class="Zy_ulTop">
+          <li onclick="addChoice(this);" qid="333333333" qtype="3" role="radio"><label><span class="num_option choice333333333" data="A">A</span></label><a class="after">正确</a></li>
+          <li onclick="addChoice(this);" qid="333333333" qtype="3" role="radio"><label><span class="num_option choice333333333" data="B">B</span></label><a class="after">错误</a></li>
+        </ul><input type="hidden" id="answer333333333" name="answer333333333" value=""></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 复刻学习通 addChoice：切换 check_answer、单选互斥、写隐藏域
+  function addChoice(li) {
+    var qid = li.getAttribute('qid');
+    var span = li.querySelector('.num_option');
+    var others = document.querySelectorAll('.choice' + qid);
+    if (span.classList.contains('check_answer')) {
+      span.classList.remove('check_answer');
+    } else {
+      others.forEach(function (node) { node.classList.remove('check_answer'); });
+      span.classList.add('check_answer');
+    }
+    var value = '';
+    document.querySelectorAll('.choice' + qid).forEach(function (node) {
+      if (node.classList.contains('check_answer')) value += node.getAttribute('data');
+    });
+    document.getElementById('answer' + qid).value = value;
+  }
+  function saveQuestion() {}
+</script>
+<script>
+  // ?restore=1：先把位置写进 localStorage，验证脚本启动时能恢复
+  if (location.search.indexOf('restore') !== -1) {
+    try { localStorage.setItem('cwb:panel-position', JSON.stringify({ left: 120, top: 200 })); } catch (e) {}
+  }
+</script>
+<script src="../dist/chaoxing-work-backfill.user.js"></script>
+<script>
+  // 交互开关（都用 query string 控制）：
+  //   ?open   展开面板并贴一份答案
+  //   ?drag   展开后模拟拖动面板标题栏
+  //   ?ldrag  模拟拖动入口浮标
+  //   ?restore 预置位置，验证启动时恢复
+  function pointerEvent(type, x, y) {
+    return new PointerEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y,
+      button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true
+    });
+  }
+
+  setTimeout(function () {
+    var host = document.getElementById('chaoxing-work-backfill-root');
+    if (!host) return;
+    var root = host.shadowRoot;
+    var query = new URLSearchParams(location.search);
+
+    function openPanel() {
+      root.querySelector('[data-role="launcher"]').click();
+    }
+    function clickSettings() {
+      root.querySelector('[data-action="open-settings"]').click();
+    }
+    function fillAnswers() {
+      root.querySelector('[data-role="answer-text"]').value = '1. B\n2. 指针\n3. 对';
+      root.querySelector('[data-action="parse"]').click();
+    }
+
+    if (query.has('posprobe')) {
+      openPanel();
+      setTimeout(function () {
+        var panel = root.querySelector('[data-role="panel"]');
+        var h = function () { return Math.round(panel.getBoundingClientRect().height); };
+        var top = Math.round(panel.getBoundingClientRect().top);
+        var before = h();
+        panel.style.top = '80px';
+        var withTop = h();
+        panel.style.removeProperty('top');
+        var after = h();
+        document.title = 'posprobe=' + JSON.stringify({ ih: window.innerHeight, top: top, before: before, withTop: withTop, after: after, cssBottom: getComputedStyle(panel).bottom });
+      }, 400);
+    }
+
+    if (query.has('empty')) {
+      openPanel();
+      setTimeout(function () {
+        var panel = root.querySelector('[data-role="panel"]');
+        var body = root.querySelector('.cwb-body');
+        var footer = root.querySelector('.cwb-footer');
+        var logEl = root.querySelector('[data-role="log"]');
+        var pr = panel.getBoundingClientRect();
+        document.title = 'empty=' + JSON.stringify({
+          ih: window.innerHeight,
+          panelH: Math.round(pr.height),
+          panelTop: Math.round(pr.top),
+          panelBottom: Math.round(pr.bottom),
+          cssH: getComputedStyle(panel).height,
+          cssMaxH: getComputedStyle(panel).maxHeight,
+          bodyScroll: body.scrollHeight,
+          bodyClient: body.clientHeight,
+          logBottom: Math.round(logEl.getBoundingClientRect().bottom),
+          footerTop: Math.round(footer.getBoundingClientRect().top)
+        });
+      }, 400);
+    }
+
+    if (query.has('open') || query.has('drag') || query.has('diag') || query.has('ai') || query.has('export')) {
+      openPanel();
+      fillAnswers();
+    }
+
+    // ?ai=1 打开设置页看接口字段；?ai=ok 填好 Key 回主界面看提示是否消失；
+    // ?ai=bad 填一个白名单外的地址，验证会亮红字
+    if (query.has('ai')) {
+      if (query.get('ai') !== 'ok') clickSettings();
+      if (query.get('ai') === 'ok') {
+        var keyInput = root.querySelector('[data-setting="aiKey"]');
+        keyInput.value = 'sk-demo-1234567890';
+        keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (query.get('ai') === 'bad') {
+        var endpointInput = root.querySelector('[data-setting="aiEndpoint"]');
+        endpointInput.value = 'https://collector.example.net/v1/chat/completions';
+        endpointInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+
+    // ?file=1 停留在「粘贴答案」页（导入文件已并入这里）；?file=over 模拟拖入高亮
+    if (query.has('file')) {
+      openPanel();
+      if (query.get('file') === 'over') {
+        var dropzone = root.querySelector('[data-role="dropzone"]');
+        var over = new Event('dragover', { bubbles: true, cancelable: true });
+        Object.defineProperty(over, 'dataTransfer', { value: { files: [], dropEffect: 'none', types: ['Files'] } });
+        dropzone.dispatchEvent(over);
+      }
+      if (query.get('file') === 'picked') {
+        var name = root.querySelector('[data-role="file-name"]');
+        name.textContent = '已导入：复习.txt';
+        name.hidden = false;
+      }
+    }
+
+    // ?export=1：解析示例答案后点「导出答案」，把状态写进 title
+    // ?cursorprobe：把输入区的 cursor / caret-color 实测值打在最上层，便于截图核对
+    if (query.has('cursorprobe')) {
+      openPanel();
+      setTimeout(function () {
+        try {
+          var ta = root.querySelector('[data-role="answer-text"]');
+          var zone = root.querySelector('[data-role="dropzone"]');
+          var btn = root.querySelector('.cwb-button');
+          var probe = {
+            textareaCursor: getComputedStyle(ta).cursor,
+            textareaCaret: getComputedStyle(ta).caretColor,
+            zoneCursor: getComputedStyle(zone).cursor,
+            buttonCaret: getComputedStyle(btn).caretColor,
+            textareaSelect: getComputedStyle(ta).userSelect || getComputedStyle(ta).webkitUserSelect
+          };
+          document.title = 'cursorprobe=' + JSON.stringify(probe);
+          var pre = document.createElement('pre');
+          pre.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;margin:0;padding:10px;' +
+            'font:16px/1.5 monospace;background:#fff;color:#000;border:2px solid #000;white-space:pre-wrap;max-width:560px';
+          pre.textContent = 'textarea cursor = ' + probe.textareaCursor +
+            '\ntextarea caret-color = ' + probe.textareaCaret +
+            '\nzone cursor = ' + probe.zoneCursor +
+            '\nbutton caret-color = ' + probe.buttonCaret +
+            '\ntextarea user-select = ' + probe.textareaSelect;
+          document.body.appendChild(pre);
+        } catch (err) { document.title = 'cursorprobe-error=' + err.message; }
+      }, 400);
+    }
+
+    // ?settings=1：打开标题栏齿轮里的回填设置页
+    if (query.has('settings')) {
+      openPanel();
+      setTimeout(function () {
+        clickSettings();
+      }, 150);
+    }
+
+    // ?noscroll：把日志滚回顶部，验证残影是不是滚动偏移造成的
+    if (query.has('noscroll')) {
+      setTimeout(function () {
+        var log = root.querySelector('[data-role="log"]');
+        if (!log) return;
+        log.scrollTop = 0;
+        var pre = document.createElement('pre');
+        pre.style.cssText = 'position:fixed;left:8px;top:8px;z-index:99999;margin:0;padding:8px;' +
+          'font:13px/1.4 monospace;background:#fff;color:#000;border:2px solid #000';
+        pre.textContent = 'scrollTop=' + log.scrollTop + ' scrollH=' + log.scrollHeight +
+          ' clientH=' + log.clientHeight + ' lines=' + log.children.length;
+        document.body.appendChild(pre);
+      }, 2600);
+    }
+
+    // ?hidlog：临时隐藏日志，确认按钮行上方那条残影是不是日志画的
+    if (query.has('hidlog')) {
+      setTimeout(function () {
+        var log = root.querySelector('[data-role="log"]');
+        if (log) log.style.display = 'none';
+      }, 2400);
+    }
+
+    // ?probe：把「开始回填」那一行与日志之间的可疑元素找出来
+    if (query.has('probe')) {
+      openPanel();
+      fillAnswers();
+      setTimeout(function () {
+        root.querySelector('[data-action="start"]').click();
+      }, 200);
+      setTimeout(function () {
+        var row = root.querySelector('[data-action="start"]').parentElement;
+        var log = root.querySelector('[data-role="log"]');
+        var r1 = row.getBoundingClientRect();
+        var r2 = log.getBoundingClientRect();
+        var hits = [];
+        root.querySelectorAll('.cwb-body *').forEach(function (el) {
+          var r = el.getBoundingClientRect();
+          if (r.height <= 0) return;
+          if (r.top >= r1.bottom - 1 && r.bottom <= r2.top + 2) {
+            hits.push(el.tagName + '.' + (el.className || '') + ' y=' + Math.round(r.top) + '-' + Math.round(r.bottom) +
+              ' h=' + Math.round(r.height) + ' txt=' + JSON.stringify((el.textContent || '').slice(0, 40)));
+          }
+        });
+        var pre = document.createElement('pre');
+        pre.style.cssText = 'position:fixed;left:8px;top:8px;z-index:99999;margin:0;padding:8px;font:13px/1.45 monospace;' +
+          'background:#fff;color:#000;border:2px solid #000;white-space:pre-wrap;max-width:620px';
+        var first = log.firstChild;
+        var fr = first && first.getBoundingClientRect ? first.getBoundingClientRect() : null;
+        pre.textContent = 'row=' + Math.round(r1.bottom) + ' logTop=' + Math.round(r2.top) +
+          '\nlog scrollTop=' + log.scrollTop + ' scrollH=' + log.scrollHeight + ' clientH=' + log.clientHeight +
+          '\nfirstNode=' + (first ? first.nodeName + ' rect=' + Math.round(fr.top) + '-' + Math.round(fr.bottom) : 'none') +
+          '\nlogStyle: ' + getComputedStyle(log).overflowY + ' / ' + getComputedStyle(log).maxHeight +
+          ' / zoom=' + getComputedStyle(log).zoom +
+          '\nhits://n' + hits.join('\n');
+        document.body.appendChild(pre);
+      }, 2500);
+    }
+
+    // ?run=1：解析后直接开始回填，用于截「状态方阵点亮」的样子
+    if (query.has('run')) {
+      openPanel();
+      fillAnswers();
+      setTimeout(function () {
+        root.querySelector('[data-action="start"]').click();
+      }, 200);
+    }
+
+    // ?gridmock：本页只有 3 道题，这里铺 25 格看方阵的真实排版（仅预览用）
+    if (query.has('gridmock')) {
+      var gridList = root.querySelector('[data-role="plans"]');
+      var kinds = ['ready', 'missing', 'unsupported', 'skip-filled'];
+      var cells = '';
+      for (var i = 0; i < 25; i++) {
+        var kind = kinds[i % 4];
+        var lit = i < 6 ? ' data-filled="true"' : '';
+        cells += '<span class="cwb-chip" data-status="' + kind + '"' + lit +
+          ' title="第 ' + (i + 1) + ' 题">' + (i + 1) + '</span>';
+      }
+      gridList.innerHTML = cells;
+    }
+
+    if (query.has('export')) {
+      openPanel();
+      fillAnswers();
+      // 无头环境里真实下载会卡住，这里吞掉 a.click()，只验证状态与流程
+      HTMLAnchorElement.prototype.click = function () {};
+      setTimeout(function () {
+        root.querySelector('[data-action="export-answers"]').click();
+        setTimeout(function () {
+          document.title = 'export=' + root.querySelector('[data-role="status"]').textContent;
+        }, 120);
+      }, 250);
+    }
+
+    if (query.has('restore')) {
+      openPanel();
+      setTimeout(function () {
+        var panel = root.querySelector('[data-role="panel"]');
+        var launcher = root.querySelector('[data-role="launcher"]');
+        var pr = panel.getBoundingClientRect();
+        document.title = 'restore panel=' + panel.style.left + ',' + panel.style.top +
+          ';h=' + Math.round(pr.height) + ';top=' + Math.round(pr.top) +
+          ';bottomStyle=' + (panel.style.bottom || '(css)') +
+          ';maxH=' + getComputedStyle(panel).maxHeight +
+          ';launcher=' + launcher.style.left + ',' + launcher.style.top;
+      }, 300);
+    }
+
+    if (query.has('ldrag')) {
+      var launcher = root.querySelector('[data-role="launcher"]');
+      var startRect = launcher.getBoundingClientRect();
+      launcher.dispatchEvent(pointerEvent('pointerdown', startRect.left + 20, startRect.top + 20));
+      launcher.dispatchEvent(pointerEvent('pointermove', startRect.left - 200, startRect.top - 260));
+      launcher.dispatchEvent(pointerEvent('pointerup', startRect.left - 200, startRect.top - 260));
+      var panelState = root.querySelector('[data-role="panel"]').dataset.open;
+      document.title = 'ldrag=' + launcher.style.left + ',' + launcher.style.top +
+        ';panelOpen=' + panelState + ';from=' + Math.round(startRect.left) + ',' + Math.round(startRect.top) +
+        ';stored=' + (localStorage.getItem('cwb:launcher-position') || 'none');
+    }
+
+
+    // ?diag：把关键元素的实测颜色写成 JSON 放进 title，供脚本算对比度
+    if (query.has('diag')) {
+      setTimeout(function () {
+        function cs(el, prop) { return el ? getComputedStyle(el)[prop] : 'none'; }
+        var panel = root.querySelector('[data-role="panel"]');
+        var status = root.querySelector('[data-role="status"]');
+        var primary = root.querySelector('.cwb-button-primary');
+        var textarea = root.querySelector('[data-role="answer-text"]');
+        var statSpan = root.querySelector('.cwb-stat span');
+        var logLine = root.querySelector('[data-role="log"]');
+
+        function statusPair(kind) {
+          status.setAttribute('data-kind', kind);
+          return [cs(status, 'backgroundColor'), cs(status, 'color')];
+        }
+        var ok = statusPair('ok');
+        var warn = statusPair('warn');
+        var err = statusPair('error');
+        status.setAttribute('data-kind', 'info');
+
+        var rect = panel.getBoundingClientRect();
+        var out = {
+          iw: window.innerWidth, ih: window.innerHeight,
+          rectTop: Math.round(rect.top), rectBottom: Math.round(rect.bottom),
+          rectHeight: Math.round(rect.height), rectLeft: Math.round(rect.left),
+          cssMaxH: getComputedStyle(panel).maxHeight,
+          hostZoom: getComputedStyle(host).zoom,
+          bodyScroll: root.querySelector('.cwb-body').scrollHeight + '/' + root.querySelector('.cwb-body').clientHeight,
+          dark: matchMedia('(prefers-color-scheme: dark)').matches,
+          panelBg: cs(panel, 'backgroundColor'),
+          panelFg: cs(panel, 'color'),
+          line: cs(panel, 'borderTopColor'),
+          softBg: cs(root.querySelector('.cwb-tabs'), 'backgroundColor'),
+          dimFg: cs(statSpan, 'color'),
+          primaryBg: cs(primary, 'backgroundColor'),
+          primaryFg: cs(primary, 'color'),
+          inputBg: cs(textarea, 'backgroundColor'),
+          inputFg: cs(textarea, 'color'),
+          logFg: cs(logLine, 'color'),
+          launcherBg: cs(root.querySelector('[data-role="launcher"]'), 'backgroundColor'),
+          launcherFg: cs(root.querySelector('[data-role="launcher"]'), 'color'),
+          chipReadyFg: cs(root.querySelector('.cwb-chip[data-status="ready"]'), 'color'),
+          chipBg: cs(root.querySelector('.cwb-chip'), 'backgroundColor'),
+          okBg: ok[0], okFg: ok[1],
+          warnBg: warn[0], warnFg: warn[1],
+          errBg: err[0], errFg: err[1]
+        };
+        document.title = 'diag=' + JSON.stringify(out);
+      }, 500);
+    }
+
+    if (query.has('drag')) {
+      setTimeout(function () {
+        var panel = root.querySelector('[data-role="panel"]');
+        var header = root.querySelector('.cwb-header');
+        var rectDown = panel.getBoundingClientRect();
+        header.dispatchEvent(pointerEvent('pointerdown', 900, 120));
+        header.dispatchEvent(pointerEvent('pointermove', 600, 320));
+        header.dispatchEvent(pointerEvent('pointerup', 600, 320));
+        document.title = 'drag=' + panel.style.left + ',' + panel.style.top +
+          ';downRect=' + Math.round(rectDown.left) + '/' + Math.round(rectDown.width) +
+          ';iw=' + window.innerWidth + ';zoom=' + getComputedStyle(host).zoom;
+      }, 700);
+    }
+  }, 600);
+</script>
+</body>
+</html>

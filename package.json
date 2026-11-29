@@ -1,0 +1,24 @@
+{
+  "name": "chaoxing-work-backfill",
+  "version": "1.5.11",
+  "private": true,
+  "description": "TypeScript-based userscript that backfills answers into Chaoxing (学习通) quiz, homework and exam pages.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "clean": "node tools/clean.mjs",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "build": "node tools/build.mjs",
+    "test": "node tools/test.mjs",
+    "validate": "npm run typecheck && npm run test && npm run build && npm run smoke && npm run e2e",
+    "smoke": "node tools/smoke.mjs",
+    "e2e": "node tools/e2e-bulk.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.13",
+    "typescript": "5.8.3"
+  }
+}
