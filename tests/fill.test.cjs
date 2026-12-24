@@ -7,6 +7,7 @@ const {
   renderEssayQuestion,
   renderLabQuestion,
   installUEditorMock,
+  attachIframeBody,
   wireChoiceBehavior,
   installSaveRecorder,
 } = require('./dom-setup.cjs');
@@ -145,6 +146,24 @@ test('实验题回填：写进隐藏 textarea 背后的 UEditor，回读一致',
   } finally {
     delete globalThis.UE;
   }
+});
+
+test('实验题回填：直接写 iframe 里的 contenteditable body（没有 UE 实例也能写）', () => {
+  const document = createDocument(renderLabQuestion());
+  const iframe = document.querySelector('.edui-editor iframe');
+  assert.ok(iframe, 'fixture 里应有编辑器 iframe');
+  const inner = attachIframeBody(iframe);
+  const target = scanQuestions(document).targets[0];
+
+  const answer = 'db.students.aggregate([\n  { $lookup: { from: "scores" } }\n])';
+  const result = applyEssay(target, answer);
+
+  assert.equal(result.ok, true, result.message);
+  const html = inner.body.innerHTML;
+  assert.match(html, /\$lookup/u, `iframe body 里应写入答案：${html}`);
+  assert.match(html, /<br>/u, '换行应转成 <br>');
+  // 隐藏同步域保持不动，交给页面 saveWork 里的 sync() 去同步
+  assert.equal(document.getElementById('answer405836169').value, '');
 });
 
 test('作业页整页保存：有 saveWork 就调一次并带 silentSuccess', () => {

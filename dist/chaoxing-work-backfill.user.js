@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.0
+// @version      1.6.1
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；可选大模型直连（仅向白名单接口发送题目），逐题填入并回读校验
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.0';
+    exports.APP_VERSION = '1.6.1';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -3880,6 +3880,7 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
     exports.readDataId = readDataId;
     exports.htmlToText = htmlToText;
     exports.readControlValue = readControlValue;
+    exports.iframeEditableBody = iframeEditableBody;
     exports.readBlankSlots = readBlankSlots;
     exports.readEssaySlot = readEssaySlot;
     exports.readBlankAnswers = readBlankAnswers;
@@ -3920,7 +3921,46 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
         }
         return (0, text_7.normalizeInlineWhitespace)(control.innerText ?? control.textContent ?? '');
     }
-    function readEditorContent(editorId) {
+    function textToEditorHtml(text) {
+        return text
+            .replace(/&/gu, '&amp;')
+            .replace(/</gu, '&lt;')
+            .replace(/>/gu, '&gt;')
+            .replace(/\n/gu, '<br>');
+    }
+    /**
+     * 编辑器 iframe 里真正可编辑的 body（`<body class="view" contenteditable="true">`）。
+     *
+     * UEditor 的实际输入区在 iframe 文档里，同源 about:blank，可直接写 DOM。实验题这类
+     * 作业页只有它才拿得到内容——`UE.getEditor` 不一定能从脚本沙箱里摸到，所以优先走这里。
+     * 跨域 iframe 取 contentDocument 会抛异常，按「没有」处理。
+     */
+    function iframeEditableBody(host) {
+        if (!host)
+            return null;
+        const container = editorContainer(host);
+        if (!container)
+            return null;
+        const frame = container.matches('iframe')
+            ? container
+            : container.querySelector('iframe');
+        if (!frame)
+            return null;
+        try {
+            const body = frame.contentDocument?.body ?? null;
+            if (!body)
+                return null;
+            const editable = body.isContentEditable || body.getAttribute('contenteditable') === 'true';
+            return editable ? body : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    function readEditorContent(editorId, host) {
+        const body = iframeEditableBody(host);
+        if (body)
+            return htmlToText(body.innerHTML ?? '');
         if (!editorId)
             return '';
         const editor = (0, env_1.getUEditor)(editorId);
@@ -4002,12 +4042,15 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
                 dataId: readDataId(textarea),
             };
         }
-        // 实验题 / 简答题（作业页）：真正的编辑器是 UEditor 的 iframe，原型 textarea#answer<qid>
-        // 被设成 display:none 只用来提交同步。它本身不是可写控件，必须背后真有编辑器才算可填，
-        // 否则会写出「写进了隐藏域、页面没变」的假成功。
+        // 实验题 / 简答题（作业页）：真正的编辑器是 UEditor 的 iframe（body 是 contenteditable），
+        // 原型 textarea#answer<qid> 被设成 display:none 只用来提交同步。它本身不是可写控件，
+        // 必须背后真有编辑器才算可填，否则会写出「写进了隐藏域、页面没变」的假成功。
+        // 先看 iframe 能不能直接写；拿不到再退回 UE 实例（某些页面 iframe 跨域/尚未建好）。
         const editorBacked = textareas.find((element) => {
             const id = element.id || element.name;
-            return id !== '' && editorContainer(element) !== null && (0, env_1.getUEditor)(id) !== null;
+            if (id === '' || editorContainer(element) === null)
+                return false;
+            return iframeEditableBody(element) !== null || (0, env_1.getUEditor)(id) !== null;
         });
         if (editorBacked) {
             return {
@@ -4037,22 +4080,24 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
      * 用它来确认「这个隐藏域不是普通 textarea，而是被编辑器接管的」。只查 DOM 不碰
      * `UE.getEditor`：那个函数在实例不存在时会**新建**一个编辑器，扫描阶段不能这么干。
      */
-    function editorContainer(textarea) {
-        let node = textarea.previousElementSibling;
+    function editorContainer(host) {
+        let node = host.previousElementSibling;
         for (let step = 0; node && step < 2; step += 1) {
             if (node.matches('.edui-editor') || node.querySelector('.edui-editor'))
                 return node;
             node = node.previousElementSibling;
         }
-        const parent = textarea.parentElement;
+        const parent = host.parentElement;
         if (!parent)
             return null;
-        return (0, dom_3.queryAll)(parent, '.edui-editor').find((editor) => !editor.contains(textarea)) ?? null;
+        const editors = (0, dom_3.queryAll)(parent, '.edui-editor').filter((editor) => !editor.contains(host));
+        // 同一容器里挂了多个编辑器时认不出哪个属于这个 textarea，宁可当作没有
+        return editors.length === 1 ? (editors[0] ?? null) : null;
     }
     function readBlankAnswers(slots) {
         return slots
             .map((slot) => {
-            const fromEditor = readEditorContent(slot.editorId);
+            const fromEditor = readEditorContent(slot.editorId, slot.input);
             if (fromEditor)
                 return fromEditor;
             return readControlValue(slot.input ?? slot.editable);
@@ -4063,21 +4108,36 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
     function readEssayAnswer(slot) {
         if (!slot)
             return '';
-        const fromEditor = readEditorContent(slot.editorId);
+        const fromEditor = readEditorContent(slot.editorId, slot.textarea);
         if (fromEditor)
             return fromEditor;
         return readControlValue(slot.textarea ?? slot.editable);
     }
-    /** UEditor 实例已挂到 textarea 上时，直接写入编辑器；否则走原生 textarea 赋值 */
-    function writeEditorContent(editorId, text) {
+    /**
+     * 写入编辑器：优先直接写 iframe 里的 contenteditable body（实验题作业页唯一拿得到的入口），
+     * 拿不到再退回 UEditor 实例的 setContent。
+     */
+    function writeEditorContent(editorId, text, host) {
+        const html = textToEditorHtml(text);
+        const body = iframeEditableBody(host);
+        if (body) {
+            try {
+                body.focus?.();
+                body.innerHTML = html;
+                // 直接改 DOM 不会触发 UEditor 绑在 iframe body 上的监听（字数统计、脏标记），补上事件；
+                // 保存时页面 sync() 会从这个 body 取内容写回隐藏 textarea。
+                for (const type of ['input', 'keyup']) {
+                    body.dispatchEvent(new Event(type, { bubbles: true }));
+                }
+                return true;
+            }
+            catch {
+                return false;
+            }
+        }
         const editor = (0, env_1.getUEditor)(editorId);
         if (!editor?.setContent)
             return false;
-        const html = text
-            .replace(/&/gu, '&amp;')
-            .replace(/</gu, '&lt;')
-            .replace(/>/gu, '&gt;')
-            .replace(/\n/gu, '<br>');
         try {
             editor.setContent(html);
             editor.fireEvent?.('contentChange');
@@ -4665,7 +4725,7 @@ define("fill/text", ["require", "exports", "extractors/controls", "utils/text", 
     function writeSlot(slot, value) {
         if (!value)
             return false;
-        if (slot.editorId && (0, controls_2.writeEditorContent)(slot.editorId, value))
+        if (slot.editorId && (0, controls_2.writeEditorContent)(slot.editorId, value, slot.input))
             return true;
         if (slot.input)
             return (0, dom_actions_2.setNativeValue)(slot.input, value);
@@ -4716,7 +4776,7 @@ define("fill/text", ["require", "exports", "extractors/controls", "utils/text", 
         if (!text.trim())
             return { ok: false, actual: '', message: '简答内容为空' };
         let ok = false;
-        if (slot.editorId && (0, controls_2.writeEditorContent)(slot.editorId, text))
+        if (slot.editorId && (0, controls_2.writeEditorContent)(slot.editorId, text, slot.textarea))
             ok = true;
         else if (slot.textarea)
             ok = (0, dom_actions_2.setNativeValue)(slot.textarea, text);

@@ -8,6 +8,7 @@ const {
   renderEssayQuestion,
   renderLabQuestion,
   installUEditorMock,
+  attachIframeBody,
   wireChoiceBehavior,
 } = require('./dom-setup.cjs');
 const { scanQuestions, hasQuestionContainers } = require('../.tmp/test/src/extractors/scan.js');
@@ -169,4 +170,16 @@ test('隐藏 textarea 背后没有 UEditor 时不能当成可写的简答编辑�
   const { targets } = scanQuestions(document);
   assert.equal(targets[0].essay, null);
   assert.equal(targets[0].fillable, false);
+});
+
+test('实验题 iframe 可写：没有 UE 实例也能识别为可填，并能读到 iframe 里已有的答案', () => {
+  const document = createDocument(renderLabQuestion());
+  const iframe = document.querySelector('.edui-editor iframe');
+  assert.ok(iframe, 'fixture 里应有编辑器 iframe');
+  attachIframeBody(iframe, '<p>已经写过的内容</p>');
+
+  const { targets } = scanQuestions(document);
+  assert.equal(targets[0].fillable, true);
+  assert.equal(targets[0].essay?.editorId, 'answer405836169');
+  assert.match(targets[0].existingAnswer, /已经写过的内容/u);
 });

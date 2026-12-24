@@ -270,6 +270,18 @@ function installUEditorMock() {
 }
 
 /**
+ * 给实验题的编辑器 iframe 挂上一个同源文档（真实页面里是 document.write 出来的
+ * `<body class="view" contenteditable="true">`）。linkedom 不会自动建 iframe 文档，这里手动补。
+ */
+function attachIframeBody(iframe, innerHtml = '<p><br></p>') {
+  const { document: inner } = parseHTML(
+    `<!doctype html><html class="view"><head></head><body class="view" contenteditable="true">${innerHtml}</body></html>`,
+  );
+  Object.defineProperty(iframe, 'contentDocument', { value: inner, configurable: true });
+  return inner;
+}
+
+/**
  * 复刻学习通 addChoice 的行为：切换选中类、单选互斥、把值写进隐藏域。
  * linkedom 不执行内联 onclick，用事件监听挂上去等价。
  */
@@ -316,6 +328,7 @@ module.exports = {
   renderEssayQuestion,
   renderLabQuestion,
   installUEditorMock,
+  attachIframeBody,
   wireChoiceBehavior,
   installSaveRecorder,
 };

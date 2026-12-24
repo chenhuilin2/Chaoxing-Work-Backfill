@@ -19,7 +19,7 @@ function sameText(left: string, right: string): boolean {
 
 function writeSlot(slot: BlankSlot, value: string): boolean {
   if (!value) return false;
-  if (slot.editorId && writeEditorContent(slot.editorId, value)) return true;
+  if (slot.editorId && writeEditorContent(slot.editorId, value, slot.input)) return true;
   if (slot.input) return setNativeValue(slot.input, value);
   if (slot.editable) return writeEditable(slot.editable, value);
   return false;
@@ -67,7 +67,7 @@ export function applyEssay(target: QuestionTarget, text: string): TextApplyResul
   if (!text.trim()) return { ok: false, actual: '', message: '简答内容为空' };
 
   let ok = false;
-  if (slot.editorId && writeEditorContent(slot.editorId, text)) ok = true;
+  if (slot.editorId && writeEditorContent(slot.editorId, text, slot.textarea)) ok = true;
   else if (slot.textarea) ok = setNativeValue(slot.textarea, text);
   else if (slot.editable) ok = writeEditable(slot.editable, text);
 
