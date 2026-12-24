@@ -121,10 +121,11 @@ export function readBlankSlots(container: Element): BlankSlot[] {
 
 /** 读取简答题的编辑器（UEditor 优先，其次 textarea / contenteditable） */
 export function readEssaySlot(container: Element): EssaySlot | null {
-  const textarea = queryAll<HTMLTextAreaElement>(
+  const textareas = queryAll<HTMLTextAreaElement>(
     container,
     'textarea[name^="answerEditor"], textarea[id^="answerEditor"], textarea',
-  ).find((element) => !isHidden(element));
+  );
+  const textarea = textareas.find((element) => !isHidden(element));
   if (textarea) {
     return {
       holder: (textarea.closest(BLANK_HOLDER_SELECTOR) as HTMLElement | null) ?? textarea.parentElement,
@@ -132,6 +133,23 @@ export function readEssaySlot(container: Element): EssaySlot | null {
       editable: null,
       editorId: textarea.id || textarea.name,
       dataId: readDataId(textarea),
+    };
+  }
+
+  // 实验题 / 简答题（作业页）：真正的编辑器是 UEditor 的 iframe，原型 textarea#answer<qid>
+  // 被设成 display:none 只用来提交同步。它本身不是可写控件，必须背后真有编辑器才算可填，
+  // 否则会写出「写进了隐藏域、页面没变」的假成功。
+  const editorBacked = textareas.find((element) => {
+    const id = element.id || element.name;
+    return id !== '' && editorContainer(element) !== null && getUEditor(id) !== null;
+  });
+  if (editorBacked) {
+    return {
+      holder: (editorBacked.closest(BLANK_HOLDER_SELECTOR) as HTMLElement | null) ?? editorBacked.parentElement,
+      textarea: editorBacked,
+      editable: null,
+      editorId: editorBacked.id || editorBacked.name,
+      dataId: readDataId(editorBacked),
     };
   }
 
@@ -148,6 +166,24 @@ export function readEssaySlot(container: Element): EssaySlot | null {
     };
   }
   return null;
+}
+
+/**
+ * 隐藏 textarea 旁边的 UEditor 容器（`div.edui-editor`）。
+ *
+ * UEditor 把编辑器插在原型 textarea 的前面（通常还包一层 `.edui-default`），
+ * 用它来确认「这个隐藏域不是普通 textarea，而是被编辑器接管的」。只查 DOM 不碰
+ * `UE.getEditor`：那个函数在实例不存在时会**新建**一个编辑器，扫描阶段不能这么干。
+ */
+function editorContainer(textarea: HTMLTextAreaElement): Element | null {
+  let node: Element | null = textarea.previousElementSibling;
+  for (let step = 0; node && step < 2; step += 1) {
+    if (node.matches('.edui-editor') || node.querySelector('.edui-editor')) return node;
+    node = node.previousElementSibling;
+  }
+  const parent = textarea.parentElement;
+  if (!parent) return null;
+  return queryAll(parent, '.edui-editor').find((editor) => !editor.contains(textarea)) ?? null;
 }
 
 export function readBlankAnswers(slots: readonly BlankSlot[]): string {

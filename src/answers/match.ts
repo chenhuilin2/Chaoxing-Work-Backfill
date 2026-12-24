@@ -171,6 +171,21 @@ export function buildPlans(
       };
     }
 
+    // 匹配到了答案，但页面上没有可写入的控件（只读的批阅视图、编辑器还没挂载等）。
+    // 不提前拦下的话计划会标成 ready，执行时才逐题报「没找到编辑器」，看着像回填失败。
+    if (!target.fillable) {
+      return {
+        target,
+        answer,
+        strategy: hit.strategy,
+        keys: [],
+        values: [],
+        text: '',
+        status: 'unsupported',
+        note: '页面上没有找到可写入的控件',
+      };
+    }
+
     if (target.kind === 'blank') {
       const values = splitBlankValues(answer.answer, target.blanks.length);
       const filled = values.filter(Boolean).length;

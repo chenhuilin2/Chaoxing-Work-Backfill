@@ -135,3 +135,45 @@ test('计划表下方有「导出答案」按钮，点击会触发回调', () =>
   button.dispatchEvent(new Event('click', { bubbles: true }));
   assert.equal(exported, 1);
 });
+
+test('未填 API Key 时「AI 直连答题」置灰不可点，并说明原因', () => {
+  const { shadow } = setup();
+  const button = shadow.querySelector('[data-action="run-ai"]');
+  assert.equal(button.disabled, true, '没填 Key 就不该能点');
+  assert.equal(button.dataset.locked, 'true');
+  assert.match(button.title, /API Key/u);
+});
+
+test('填了 Key 按钮恢复可点，清空后又置灰', () => {
+  const { shadow } = setup();
+  const button = shadow.querySelector('[data-action="run-ai"]');
+  const keyInput = shadow.querySelector('[data-setting="aiKey"]');
+
+  keyInput.value = 'sk-demo';
+  keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(button.disabled, false, '有 Key 应可点');
+  assert.equal(button.dataset.locked, 'false');
+
+  keyInput.value = '';
+  keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(button.disabled, true, '清空 Key 后要重新置灰');
+});
+
+test('初始就有 Key 时按钮直接可点', () => {
+  const { shadow } = setup({ ...baseSettings, aiKey: 'sk-demo' });
+  assert.equal(shadow.querySelector('[data-action="run-ai"]').disabled, false);
+});
+
+test('忙碌结束后仍按有没有 Key 决定是否置灰', () => {
+  const { shadow, panel } = setup();
+  const button = shadow.querySelector('[data-action="run-ai"]');
+  panel.setBusy('fill');
+  assert.equal(button.disabled, true, '忙碌中不能点');
+  panel.setBusy(null);
+  assert.equal(button.disabled, true, '忙碌解除后没 Key 仍要置灰');
+
+  const keyInput = shadow.querySelector('[data-setting="aiKey"]');
+  keyInput.value = 'sk-demo';
+  keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(button.disabled, false);
+});

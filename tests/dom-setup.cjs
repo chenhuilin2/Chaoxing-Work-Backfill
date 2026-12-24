@@ -223,6 +223,53 @@ function renderEssayQuestion(options = {}) {
 }
 
 /**
+ * 作业页实验题（2026-12 实测）：UEditor iframe 作答，原型 textarea#answer<qid> 被设为
+ * display:none，题型只挂在 answertype<qid>=4 上（没有 type<qid> / typeName<qid>）。
+ */
+function renderLabQuestion(options = {}) {
+  const {
+    qid = '405836169',
+    number = 1,
+    stem = '实验要求：使用 $lookup 找到每位学生的所有分数，按科目计算每位学生的总分。',
+    heading = '一. 实验题（共1题）',
+  } = options;
+  return `
+  <h2 class="type_tit">${heading}</h2>
+  <div class="padBom50 questionLi fontLabel singleQuesId" typename="实验题" id="question${qid}" data="${qid}">
+    <h3 class="mark_name colorDeep fontLabel workTextWrap">${number}.
+      <span class="colorShallow">(实验题)</span>
+      <p>${stem}</p>
+    </h3>
+    <div class="clear"></div>
+    <input type="hidden" id="answertype${qid}" name="answertype${qid}" value="4" />
+    <div class="stem_answer">
+      <div class="eidtDiv">
+        <div class=" edui-default">
+          <div class="edui-editor edui-default" style="width: 800px;">
+            <div class="edui-editor-iframeholder"><iframe id="ueditor_0"></iframe></div>
+          </div>
+        </div>
+        <textarea id="answer${qid}" name="answer${qid}" style="height: 30px; display: none;"></textarea>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** 模拟 UEditor：getEditor(id) 对任意 id 返回同一个假实例，内容存在内存 Map 里 */
+function installUEditorMock() {
+  const store = new Map();
+  globalThis.UE = {
+    getEditor: (id) => ({
+      setContent: (html) => store.set(id, html),
+      getContent: () => store.get(id) ?? '',
+      fireEvent: () => undefined,
+      sync: () => undefined,
+    }),
+  };
+  return store;
+}
+
+/**
  * 复刻学习通 addChoice 的行为：切换选中类、单选互斥、把值写进隐藏域。
  * linkedom 不执行内联 onclick，用事件监听挂上去等价。
  */
@@ -267,6 +314,8 @@ module.exports = {
   renderExamQuestion,
   renderFillQuestion,
   renderEssayQuestion,
+  renderLabQuestion,
+  installUEditorMock,
   wireChoiceBehavior,
   installSaveRecorder,
 };

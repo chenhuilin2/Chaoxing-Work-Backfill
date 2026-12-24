@@ -13,6 +13,9 @@ const NUMERIC_KINDS: Readonly<Record<string, QuestionKind>> = {
   '18': 'essay',
   '24': 'blank',
   '26': 'essay',
+  // 9 / 10 在页面 syncAnswer 里和 2（填空）走同一条 answerEditor<qid><i> 同步路径
+  '9': 'blank',
+  '10': 'blank',
 };
 
 const KIND_PATTERNS: readonly [RegExp, QuestionKind][] = [
@@ -20,7 +23,7 @@ const KIND_PATTERNS: readonly [RegExp, QuestionKind][] = [
   [/(?:单选|单项选择|选择题)/u, 'single'],
   [/(?:填空|选词填空|完形填空)/u, 'blank'],
   [/(?:判断|是非)/u, 'judge'],
-  [/(?:简答|问答|论述|名词解释|材料分析|计算题|主观题|写作|口语)/u, 'essay'],
+  [/(?:简答|问答|论述|名词解释|材料分析|计算题|主观题|写作|口语|实验)/u, 'essay'],
 ];
 
 export function detectKindFromText(...values: readonly (string | null | undefined)[]): QuestionKind | null {
@@ -98,7 +101,9 @@ export function resolveKind(container: Element, qid: string): KindResolution {
       source: 'typeName',
       kind: detectKindFromText(readHiddenValue(container, `input[name="typeName${qid}"]`)),
     });
-    const numeric = readHiddenValue(container, `input[name="type${qid}"]`);
+    // 作业页（实验题那一类）没有 typeXxx，只有 answertypeXxx；数字口径与 typeXxx 一致
+    const numeric = readHiddenValue(container, `input[name="type${qid}"]`) ||
+      readHiddenValue(container, `input[name="answertype${qid}"]`);
     candidates.push({ value: numeric, source: 'type', kind: detectKindFromNumber(numeric) });
   }
 
@@ -125,7 +130,11 @@ export function resolveKind(container: Element, qid: string): KindResolution {
 
   for (const candidate of candidates) {
     if (candidate.kind) {
-      return { kind: candidate.kind, label: candidate.value || heading, source: candidate.source };
+      // type / answertype / timu-data 存的是数字编码，直接当标签会显示成「简答题 · 4」；
+      // 有可读标注就取标注，没有就留空，让标签只显示题型本名
+      const numericSource = candidate.source === 'type' || candidate.source === 'timu-data';
+      const label = numericSource ? markerText || heading : candidate.value || heading;
+      return { kind: candidate.kind, label, source: candidate.source };
     }
   }
 

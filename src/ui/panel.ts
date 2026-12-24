@@ -176,6 +176,8 @@ export class Panel {
   private initialSettings: Settings;
   private logLines: { text: string; kind: StatusKind }[] = [];
   private launcherDrag: DragSession | null = null;
+  /** 当前忙碌态：没填 Key 的禁用要和「跑到一半不能点」叠加，两处得看到同一个值 */
+  private busyAction: BusyAction = null;
 
   constructor(settings: Settings, callbacks: PanelCallbacks) {
     this.callbacks = callbacks;
@@ -594,6 +596,7 @@ export class Panel {
       if (target.matches('[data-setting="aiEndpoint"]')) this.syncAiEndpointNote();
       if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"]')) {
         this.syncAiHint();
+        this.syncAiButton();
       }
     });
 
@@ -696,6 +699,7 @@ export class Panel {
   }
 
   setBusy(action: BusyAction): void {
+    this.busyAction = action;
     const busy = action !== null;
     this.root.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((button) => {
       const name = button.dataset.action;
@@ -705,6 +709,11 @@ export class Panel {
       }
       // 收起与设置入口任何时候都能点：跑到一半想改延时也拦不住
       if (name === 'close' || name === 'open-settings' || name === 'close-settings') return;
+      // AI 直连本来就要 Key：没填直接置灰，忙碌态解除后也不能顺手点亮
+      if (name === 'run-ai') {
+        button.disabled = busy || !this.readInput('aiKey');
+        return;
+      }
       button.disabled = busy;
     });
     if (action === 'fill') this.setStatus('正在逐题回填，可随时点「停止」…');
@@ -761,6 +770,7 @@ export class Panel {
     this.syncDragCursor();
     this.syncAiEndpointNote();
     this.syncAiHint();
+    this.syncAiButton();
   }
 
   private readInput(name: string): string {
@@ -791,6 +801,21 @@ export class Panel {
   /** 控制器报错时把用户送到设置页：接口配置已经全都在那一页里 */
   expandAiConfig(): void {
     this.openSettings();
+  }
+
+  /**
+   * 「AI 直连答题」的可用性：没填 API Key 就置灰不可点。
+   *
+   * 以前点了才报错并跳到设置页，用户会以为按钮坏了；直接把不可用写在按钮上，
+   * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加 Key。
+   */
+  private syncAiButton(): void {
+    const button = this.root.querySelector<HTMLButtonElement>('[data-action="run-ai"]');
+    if (!button) return;
+    const locked = !this.readInput('aiKey');
+    button.dataset.locked = String(locked);
+    button.title = locked ? '未填 API Key：点右上角设置（齿轮）填写后再用' : '';
+    button.disabled = locked || this.busyAction !== null;
   }
 
   /**

@@ -8,6 +8,7 @@ import { buildClipboardPrompt } from '../answers/prompt';
 import { fetchAiAnswers } from '../ai/client';
 import { scanQuestions, type ScanResult } from '../extractors/scan';
 import { runPlans } from '../fill/engine';
+import { savePageWork } from '../fill/dom-actions';
 import { copyText } from '../infrastructure/clipboard';
 import { downloadText } from '../infrastructure/download';
 import { loadSettings, saveSettings } from '../infrastructure/settings';
@@ -378,6 +379,12 @@ export class AppController {
           }
         },
       });
+
+      // 作业页没有按题的保存按钮：写完统一走页面的「暂时保存」，
+      // 它会把每个 UEditor 同步进隐藏域再提交，不然刷新就丢
+      if (summary.filled > 0 && !this.settings.dryRun && savePageWork()) {
+        this.panel.log('已调用页面「暂时保存」，把答案同步到服务器', 'ok');
+      }
 
       const notReady = this.plans.length - ready.length;
       const parts = [

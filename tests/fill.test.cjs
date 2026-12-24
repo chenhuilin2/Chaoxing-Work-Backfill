@@ -5,6 +5,8 @@ const {
   renderWorkQuestion,
   renderFillQuestion,
   renderEssayQuestion,
+  renderLabQuestion,
+  installUEditorMock,
   wireChoiceBehavior,
   installSaveRecorder,
 } = require('./dom-setup.cjs');
@@ -12,6 +14,7 @@ const { scanQuestions } = require('../.tmp/test/src/extractors/scan.js');
 const { applyChoice, readSelectedKeys } = require('../.tmp/test/src/fill/choice.js');
 const { applyBlank, applyEssay } = require('../.tmp/test/src/fill/text.js');
 const { runPlans } = require('../.tmp/test/src/fill/engine.js');
+const { savePageWork } = require('../.tmp/test/src/fill/dom-actions.js');
 
 function setupSingle() {
   const document = createDocument(renderWorkQuestion());
@@ -124,6 +127,40 @@ test('简答回填：写入编辑器并触发保存', () => {
   assert.equal(document.getElementById('answerEditor8887248001').value, '栈是后进先出，队列是先进先出。');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].qid, '888724800');
+});
+
+test('实验题回填：写进隐藏 textarea 背后的 UEditor，回读一致', () => {
+  const store = installUEditorMock();
+  try {
+    const document = createDocument(renderLabQuestion());
+    const target = scanQuestions(document).targets[0];
+
+    const answer = 'db.students.aggregate([\n  { $lookup: { from: "scores", localField: "_id", foreignField: "sid", as: "s" } }\n])';
+    const result = applyEssay(target, answer);
+
+    assert.equal(result.ok, true, result.message);
+    assert.match(store.get('answer405836169') ?? '', /\$lookup/u);
+    // 隐藏 textarea 不参与写入（编辑器才是真控件）
+    assert.equal(document.getElementById('answer405836169').value, '');
+  } finally {
+    delete globalThis.UE;
+  }
+});
+
+test('作业页整页保存：有 saveWork 就调一次并带 silentSuccess', () => {
+  const calls = [];
+  globalThis.saveWork = (options) => calls.push(options);
+  try {
+    assert.equal(savePageWork(), true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.silentSuccess, true);
+  } finally {
+    delete globalThis.saveWork;
+  }
+});
+
+test('没有 saveWork 的页面，整页保存报 false 而不是抛错', () => {
+  assert.equal(savePageWork(), false);
 });
 
 test('预览模式：只报告不写入', async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.5.12
+// @version      1.6.0
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；可选大模型直连（仅向白名单接口发送题目），逐题填入并回读校验
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.5.12';
+    exports.APP_VERSION = '1.6.0';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -249,13 +249,16 @@ define("extractors/kind", ["require", "exports", "utils/text", "utils/dom"], fun
         '18': 'essay',
         '24': 'blank',
         '26': 'essay',
+        // 9 / 10 在页面 syncAnswer 里和 2（填空）走同一条 answerEditor<qid><i> 同步路径
+        '9': 'blank',
+        '10': 'blank',
     };
     const KIND_PATTERNS = [
         [/(?:多选|多项选择|不定项)/u, 'multiple'],
         [/(?:单选|单项选择|选择题)/u, 'single'],
         [/(?:填空|选词填空|完形填空)/u, 'blank'],
         [/(?:判断|是非)/u, 'judge'],
-        [/(?:简答|问答|论述|名词解释|材料分析|计算题|主观题|写作|口语)/u, 'essay'],
+        [/(?:简答|问答|论述|名词解释|材料分析|计算题|主观题|写作|口语|实验)/u, 'essay'],
     ];
     function detectKindFromText(...values) {
         const text = (0, text_2.normalizeInlineWhitespace)(values.filter(Boolean).join(' '));
@@ -324,7 +327,9 @@ define("extractors/kind", ["require", "exports", "utils/text", "utils/dom"], fun
                 source: 'typeName',
                 kind: detectKindFromText(readHiddenValue(container, `input[name="typeName${qid}"]`)),
             });
-            const numeric = readHiddenValue(container, `input[name="type${qid}"]`);
+            // 作业页（实验题那一类）没有 typeXxx，只有 answertypeXxx；数字口径与 typeXxx 一致
+            const numeric = readHiddenValue(container, `input[name="type${qid}"]`) ||
+                readHiddenValue(container, `input[name="answertype${qid}"]`);
             candidates.push({ value: numeric, source: 'type', kind: detectKindFromNumber(numeric) });
         }
         const markerText = [
@@ -347,7 +352,11 @@ define("extractors/kind", ["require", "exports", "utils/text", "utils/dom"], fun
         candidates.push({ value: heading, source: 'heading', kind: detectKindFromText(heading) });
         for (const candidate of candidates) {
             if (candidate.kind) {
-                return { kind: candidate.kind, label: candidate.value || heading, source: candidate.source };
+                // type / answertype / timu-data 存的是数字编码，直接当标签会显示成「简答题 · 4」；
+                // 有可读标注就取标注，没有就留空，让标签只显示题型本名
+                const numericSource = candidate.source === 'type' || candidate.source === 'timu-data';
+                const label = numericSource ? markerText || heading : candidate.value || heading;
+                return { kind: candidate.kind, label, source: candidate.source };
             }
         }
         // 兜底：从控件形态反推
@@ -3415,6 +3424,20 @@ define("answers/match", ["require", "exports", "utils/hash", "utils/text", "answ
                     note: '已有作答，按设置跳过',
                 };
             }
+            // 匹配到了答案，但页面上没有可写入的控件（只读的批阅视图、编辑器还没挂载等）。
+            // 不提前拦下的话计划会标成 ready，执行时才逐题报「没找到编辑器」，看着像回填失败。
+            if (!target.fillable) {
+                return {
+                    target,
+                    answer,
+                    strategy: hit.strategy,
+                    keys: [],
+                    values: [],
+                    text: '',
+                    status: 'unsupported',
+                    note: '页面上没有找到可写入的控件',
+                };
+            }
             if (target.kind === 'blank') {
                 const values = (0, normalize_2.splitBlankValues)(answer.answer, target.blanks.length);
                 const filled = values.filter(Boolean).length;
@@ -3968,7 +3991,8 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
     }
     /** 读取简答题的编辑器（UEditor 优先，其次 textarea / contenteditable） */
     function readEssaySlot(container) {
-        const textarea = (0, dom_3.queryAll)(container, 'textarea[name^="answerEditor"], textarea[id^="answerEditor"], textarea').find((element) => !(0, dom_3.isHidden)(element));
+        const textareas = (0, dom_3.queryAll)(container, 'textarea[name^="answerEditor"], textarea[id^="answerEditor"], textarea');
+        const textarea = textareas.find((element) => !(0, dom_3.isHidden)(element));
         if (textarea) {
             return {
                 holder: textarea.closest(BLANK_HOLDER_SELECTOR) ?? textarea.parentElement,
@@ -3976,6 +4000,22 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
                 editable: null,
                 editorId: textarea.id || textarea.name,
                 dataId: readDataId(textarea),
+            };
+        }
+        // 实验题 / 简答题（作业页）：真正的编辑器是 UEditor 的 iframe，原型 textarea#answer<qid>
+        // 被设成 display:none 只用来提交同步。它本身不是可写控件，必须背后真有编辑器才算可填，
+        // 否则会写出「写进了隐藏域、页面没变」的假成功。
+        const editorBacked = textareas.find((element) => {
+            const id = element.id || element.name;
+            return id !== '' && editorContainer(element) !== null && (0, env_1.getUEditor)(id) !== null;
+        });
+        if (editorBacked) {
+            return {
+                holder: editorBacked.closest(BLANK_HOLDER_SELECTOR) ?? editorBacked.parentElement,
+                textarea: editorBacked,
+                editable: null,
+                editorId: editorBacked.id || editorBacked.name,
+                dataId: readDataId(editorBacked),
             };
         }
         const editable = (0, dom_3.queryAll)(container, '[contenteditable="true"]').find((element) => !(0, dom_3.isHidden)(element));
@@ -3989,6 +4029,25 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
             };
         }
         return null;
+    }
+    /**
+     * 隐藏 textarea 旁边的 UEditor 容器（`div.edui-editor`）。
+     *
+     * UEditor 把编辑器插在原型 textarea 的前面（通常还包一层 `.edui-default`），
+     * 用它来确认「这个隐藏域不是普通 textarea，而是被编辑器接管的」。只查 DOM 不碰
+     * `UE.getEditor`：那个函数在实例不存在时会**新建**一个编辑器，扫描阶段不能这么干。
+     */
+    function editorContainer(textarea) {
+        let node = textarea.previousElementSibling;
+        for (let step = 0; node && step < 2; step += 1) {
+            if (node.matches('.edui-editor') || node.querySelector('.edui-editor'))
+                return node;
+            node = node.previousElementSibling;
+        }
+        const parent = textarea.parentElement;
+        if (!parent)
+            return null;
+        return (0, dom_3.queryAll)(parent, '.edui-editor').find((editor) => !editor.contains(textarea)) ?? null;
     }
     function readBlankAnswers(slots) {
         return slots
@@ -4343,6 +4402,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
     exports.writeEditable = writeEditable;
     exports.parseOnclickArgs = parseOnclickArgs;
     exports.triggerSave = triggerSave;
+    exports.savePageWork = savePageWork;
     function dispatch(element, type) {
         element.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
     }
@@ -4470,6 +4530,17 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
             }
         }
         return false;
+    }
+    /**
+     * 整页「暂时保存」：作业页（实验题等）没有按题的保存按钮，页面上只有一个
+     * `saveWork()`，它自己会 `syncAnswer` 把所有 UEditor 同步进隐藏域再统一 POST。
+     * 逐题写完后再调一次，否则内容只留在编辑器里，刷新或关页就丢。
+     */
+    function savePageWork() {
+        if (!(0, env_2.hasPageFunction)('saveWork'))
+            return false;
+        // silentSuccess：不弹「保存成功」的 toast，避免盖住面板上的回填结果
+        return (0, env_2.callPageFunction)('saveWork', { silentSuccess: true });
     }
 });
 define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], function (require, exports, text_11, dom_actions_1) {
@@ -5486,6 +5557,8 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
         constructor(settings, callbacks) {
             this.logLines = [];
             this.launcherDrag = null;
+            /** 当前忙碌态：没填 Key 的禁用要和「跑到一半不能点」叠加，两处得看到同一个值 */
+            this.busyAction = null;
             this.onViewportResize = () => {
                 this.updatePanelMaxHeight();
                 if (!this.rememberPositionEnabled())
@@ -5881,6 +5954,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                     this.syncAiEndpointNote();
                 if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"]')) {
                     this.syncAiHint();
+                    this.syncAiButton();
                 }
             });
             this.root.addEventListener('change', (event) => {
@@ -5985,6 +6059,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                 element.scrollTop = 0;
         }
         setBusy(action) {
+            this.busyAction = action;
             const busy = action !== null;
             this.root.querySelectorAll('[data-action]').forEach((button) => {
                 const name = button.dataset.action;
@@ -5995,6 +6070,11 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                 // 收起与设置入口任何时候都能点：跑到一半想改延时也拦不住
                 if (name === 'close' || name === 'open-settings' || name === 'close-settings')
                     return;
+                // AI 直连本来就要 Key：没填直接置灰，忙碌态解除后也不能顺手点亮
+                if (name === 'run-ai') {
+                    button.disabled = busy || !this.readInput('aiKey');
+                    return;
+                }
                 button.disabled = busy;
             });
             if (action === 'fill')
@@ -6050,6 +6130,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             this.syncDragCursor();
             this.syncAiEndpointNote();
             this.syncAiHint();
+            this.syncAiButton();
         }
         readInput(name) {
             return this.root.querySelector(`[data-setting="${name}"]`)?.value.trim() ?? '';
@@ -6076,6 +6157,21 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
         /** 控制器报错时把用户送到设置页：接口配置已经全都在那一页里 */
         expandAiConfig() {
             this.openSettings();
+        }
+        /**
+         * 「AI 直连答题」的可用性：没填 API Key 就置灰不可点。
+         *
+         * 以前点了才报错并跳到设置页，用户会以为按钮坏了；直接把不可用写在按钮上，
+         * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加 Key。
+         */
+        syncAiButton() {
+            const button = this.root.querySelector('[data-action="run-ai"]');
+            if (!button)
+                return;
+            const locked = !this.readInput('aiKey');
+            button.dataset.locked = String(locked);
+            button.title = locked ? '未填 API Key：点右上角设置（齿轮）填写后再用' : '';
+            button.disabled = locked || this.busyAction !== null;
         }
         /**
          * AI 直连的「数据去哪」提示。
@@ -6105,7 +6201,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             .replace(/"/gu, '&quot;');
     }
 });
-define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "fill/engine", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/text"], function (require, exports, types_4, parse_2, export_1, match_1, prompt_2, client_1, scan_1, engine_1, clipboard_1, download_1, settings_2, text_14) {
+define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "fill/engine", "fill/dom-actions", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/text"], function (require, exports, types_4, parse_2, export_1, match_1, prompt_2, client_1, scan_1, engine_1, dom_actions_4, clipboard_1, download_1, settings_2, text_14) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.AppController = void 0;
@@ -6431,6 +6527,11 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                         }
                     },
                 });
+                // 作业页没有按题的保存按钮：写完统一走页面的「暂时保存」，
+                // 它会把每个 UEditor 同步进隐藏域再提交，不然刷新就丢
+                if (summary.filled > 0 && !this.settings.dryRun && (0, dom_actions_4.savePageWork)()) {
+                    this.panel.log('已调用页面「暂时保存」，把答案同步到服务器', 'ok');
+                }
                 const notReady = this.plans.length - ready.length;
                 const parts = [
                     `回填完成：成功 ${summary.filled}`,

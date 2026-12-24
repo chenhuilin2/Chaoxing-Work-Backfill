@@ -1,4 +1,4 @@
-import { callPageFunction, pageWindow } from '../infrastructure/env';
+import { callPageFunction, hasPageFunction, pageWindow } from '../infrastructure/env';
 import { normalizeInlineWhitespace } from '../utils/text';
 
 function dispatch(element: Element, type: string): void {
@@ -134,4 +134,15 @@ export function triggerSave(
     }
   }
   return false;
+}
+
+/**
+ * 整页「暂时保存」：作业页（实验题等）没有按题的保存按钮，页面上只有一个
+ * `saveWork()`，它自己会 `syncAnswer` 把所有 UEditor 同步进隐藏域再统一 POST。
+ * 逐题写完后再调一次，否则内容只留在编辑器里，刷新或关页就丢。
+ */
+export function savePageWork(): boolean {
+  if (!hasPageFunction('saveWork')) return false;
+  // silentSuccess：不弹「保存成功」的 toast，避免盖住面板上的回填结果
+  return callPageFunction('saveWork', { silentSuccess: true });
 }

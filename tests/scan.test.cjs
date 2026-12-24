@@ -6,6 +6,8 @@ const {
   renderExamQuestion,
   renderFillQuestion,
   renderEssayQuestion,
+  renderLabQuestion,
+  installUEditorMock,
   wireChoiceBehavior,
 } = require('./dom-setup.cjs');
 const { scanQuestions, hasQuestionContainers } = require('../.tmp/test/src/extractors/scan.js');
@@ -139,4 +141,32 @@ test('没有题目容器的页面不挂面板', () => {
   const document = createDocument('<div class="content">章节列表</div>');
   assert.equal(hasQuestionContainers(document), false);
   assert.equal(scanQuestions(document).targets.length, 0);
+});
+
+test('作业页实验题：answertype=4 + 隐藏 textarea 挂 UEditor，识别为可填简答', () => {
+  installUEditorMock();
+  try {
+    const document = createDocument(renderLabQuestion());
+    const { targets } = scanQuestions(document);
+    assert.equal(targets.length, 1, `应识别出 1 道实验题：${targets.length}`);
+    const [target] = targets;
+    assert.equal(target.qid, '405836169');
+    assert.equal(target.number, 1);
+    assert.equal(target.kind, 'essay');
+    assert.match(target.kindLabel, /实验题/u);
+    // 标签不能把数字编码当题型名（否则界面显示「简答题 · 4」）
+    assert.equal(target.kindLabel.includes('4'), false, `题型标签不该带数字编码：${target.kindLabel}`);
+    assert.equal(target.essay?.editorId, 'answer405836169');
+    assert.equal(target.fillable, true);
+    assert.equal(target.existingAnswer, '');
+  } finally {
+    delete globalThis.UE;
+  }
+});
+
+test('隐藏 textarea 背后没有 UEditor 时不能当成可写的简答编辑器', () => {
+  const document = createDocument(renderLabQuestion());
+  const { targets } = scanQuestions(document);
+  assert.equal(targets[0].essay, null);
+  assert.equal(targets[0].fillable, false);
 });
