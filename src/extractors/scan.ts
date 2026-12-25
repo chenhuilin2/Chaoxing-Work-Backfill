@@ -40,7 +40,7 @@ export interface ScanResult {
  * 后者是必须的：试卷页最外层的 `<div class="FullfanyaMarking TiMu">` 也带 TiMu
  * 类名，若把它当成「一道题」，第一题的选项就会变成全卷所有选项。
  */
-function collectContainers(root: ParentNode): Element[] {
+export function collectContainers(root: ParentNode): Element[] {
   const accepted: Element[] = [];
   for (const selector of CONTAINER_SELECTORS) {
     for (const element of queryAll(root, selector)) {
@@ -52,7 +52,7 @@ function collectContainers(root: ParentNode): Element[] {
   return accepted;
 }
 
-function resolveQid(container: Element): string {
+export function resolveQid(container: Element): string {
   const hiddenQuestionId = container.querySelector<HTMLInputElement>('input[name="questionId"]')?.value ?? '';
   const candidates = [
     hiddenQuestionId,

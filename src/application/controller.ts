@@ -12,6 +12,7 @@ import {
   type MultiFrameScanResult,
 } from '../extractors/scan';
 import { activateQuestionTab } from '../extractors/task-tabs';
+import { buildReviewAnswerText, readReviewAnswers } from '../extractors/review';
 import { runPlans } from '../fill/engine';
 import { savePageWork } from '../fill/dom-actions';
 import { copyText } from '../infrastructure/clipboard';
@@ -23,6 +24,8 @@ import { truncate } from '../utils/text';
 
 // 切到题目任务卡后，答题 iframe 是异步加载 + 分批渲染的，最多等这么久
 const QUESTION_LOAD_TIMEOUT_MS = 9_000;
+// 解析页检测轮询间隔：题目 iframe 异步加载、重做/切章节也是局部刷新，用轻量轮询兜住
+const REVIEW_WATCH_INTERVAL_MS = 1_000;
 
 function planRow(plan: FillPlan, filled: boolean): PlanRow {
   const { target } = plan;
@@ -68,6 +71,9 @@ export class AppController {
    * 用对象身份记会让「已填」在重建后凭空消失。
    */
   private filledIds = new Set<string>();
+  /** 上一次自动填进粘贴区的解析页答案文本：用于判断用户有没有手工改过输入框 */
+  private autoAnswerText = '';
+  private reviewTimer: number | null = null;
 
   constructor(panel: Panel, settings?: Settings) {
     this.panel = panel;
@@ -86,7 +92,55 @@ export class AppController {
         'warn',
       );
     }
+    this.startReviewWatch();
   }
+
+  /**
+   * 解析页（章节练习 / 章节测验已完成后的答卷详情）自动提取正确答案到粘贴区。
+   *
+   * 用户要「重做」刷分时，页面会清空所有选项；先趁解析页还在，把页面上写着的
+   * 「正确答案」原样存进粘贴区，重做后点「开始回填」即可。用轮询而不是只在挂载时
+   * 扫一次：题目 iframe 是懒加载的，重做 / 切章节也会换掉内层文档。
+   */
+  private startReviewWatch(): void {
+    if (this.reviewTimer !== null) return;
+    if (typeof setInterval !== 'function') return;
+    const timer = setInterval(() => this.syncReviewAnswers(), REVIEW_WATCH_INTERVAL_MS) as unknown as {
+      unref?: () => void;
+    };
+    // Node 单测 / e2e 里 Node 的定时器会拖住进程退出，浏览器里没有 unref
+    timer.unref?.();
+    this.reviewTimer = timer as unknown as number;
+  }
+
+  /**
+   * 扫描解析页并把正确答案写进「粘贴答案」输入框。
+   *
+   * 只在以下情况写：输入框为空，或内容仍是上次自动填入的文本（用户没改过）。
+   * 用户手工粘贴 / 编辑的内容绝不被覆盖；普通答题页 / 重做页扫描不到「正确答案」
+   * 时直接返回，清空后的粘贴区保留上一次自动填入的答案。
+   */
+  private syncReviewAnswers = (): void => {
+    const result = readReviewAnswers(document);
+    if (result.answers.length === 0) return;
+
+    const current = this.panel.readText();
+    if (current.trim() && current !== this.autoAnswerText) return;
+
+    const text = buildReviewAnswerText(result, result.title || this.scan.title);
+    if (text === this.autoAnswerText) return;
+    this.autoAnswerText = text;
+    this.panel.writeText(text);
+
+    const missing = Math.max(0, result.total - result.answers.length);
+    this.panel.setStatus(
+      `解析页：已自动读取 ${result.answers.length} 道正确答案放进答案粘贴区${
+        missing > 0 ? `（另有 ${missing} 道没找到正确答案）` : ''
+      }；点页面上的「重做」后再点「开始回填」即可`,
+      'ok',
+    );
+    this.panel.log(`解析页：自动读取正确答案 ${result.answers.length} 道并填入粘贴区`, 'ok');
+  };
 
   /** 面板被展开时调用：还没生成过计划就顺手扫一遍，避免看到空面板 */
   onPanelOpen = (): void => {
@@ -155,6 +209,7 @@ export class AppController {
       );
     }
     this.panel.log(`重新扫描完成：${targets.length} 道题，可回填 ${fillable} 道`);
+    this.syncReviewAnswers();
   };
 
   parseText = (text: string, source: string, autoStart = false): void => {
@@ -425,6 +480,15 @@ export class AppController {
     if (this.running) return;
     const ready = this.plans.filter((plan) => plan.status === 'ready');
     if (ready.length === 0) {
+      // 还停在解析页就点了回填：页面是只读的，没有可写入控件，明确告诉用户先点「重做」
+      const review = readReviewAnswers(document);
+      if (review.answers.length > 0) {
+        this.panel.setStatus(
+          `当前是解析页（只读），正确答案已放进答案粘贴区（${review.answers.length} 道）：请先点页面上的「重做」，再点「开始回填」`,
+          'warn',
+        );
+        return;
+      }
       // 「跳过已有作答」默认开着，整卷都答过时这里最容易让人以为按钮坏了，
       // 所以把「为什么不用填」直接写清楚，并告诉用户去哪儿关掉
       const skipped = this.plans.filter((plan) => plan.status === 'skip-filled').length;

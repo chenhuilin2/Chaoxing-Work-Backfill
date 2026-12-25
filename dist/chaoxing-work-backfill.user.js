@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.2
-// @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；可选大模型直连（仅向白名单接口发送题目），逐题填入并回读校验
+// @version      1.6.3
+// @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；章节练习解析页自动读取正确答案到粘贴区，重做后一键回填；可选大模型直连（仅向白名单接口发送题目）
 // @author       huilin
 // @license      GPL-3.0-only
 // @icon         https://pan-yz.chaoxing.com/favicon.ico
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.2';
+    exports.APP_VERSION = '1.6.3';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -4320,6 +4320,8 @@ define("extractors/stem", ["require", "exports", "utils/text", "utils/dom", "ext
 define("extractors/scan", ["require", "exports", "domain/types", "utils/text", "utils/dom", "utils/frames", "extractors/controls", "extractors/kind", "extractors/options", "extractors/stem"], function (require, exports, types_3, text_9, dom_5, frames_1, controls_1, kind_2, options_2, stem_1) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
+    exports.collectContainers = collectContainers;
+    exports.resolveQid = resolveQid;
     exports.readPageTitle = readPageTitle;
     exports.detectPageKind = detectPageKind;
     exports.scanQuestions = scanQuestions;
@@ -4642,6 +4644,285 @@ define("extractors/task-tabs", ["require", "exports", "utils/frames", "utils/tex
         }
     }
 });
+define("extractors/review", ["require", "exports", "domain/types", "answers/export", "utils/text", "utils/dom", "utils/frames", "extractors/scan", "extractors/kind"], function (require, exports, types_4, export_1, text_11, dom_6, frames_3, scan_1, kind_3) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.readReviewAnswers = readReviewAnswers;
+    exports.buildReviewAnswerText = buildReviewAnswerText;
+    const ANSWER_LABELS = '正确答案|参考答案|标准答案';
+    const LABEL_PATTERN = new RegExp(ANSWER_LABELS, 'u');
+    const LABEL_PREFIX = new RegExp(`^(?:${ANSWER_LABELS})\\s*[:：]?\\s*`, 'u');
+    /** 跟在正确答案后面的其它区块（解析 / 我的答案等），读到这些就停下 */
+    const OTHER_SECTION_SPLIT = /\s*(?:我的答案|你的答案|学生答案|答案解析|解析|分析|知识点|得分)\s*[:：]/u;
+    const USER_ANSWER_TEXT = /我的答案|你的答案|学生答案/u;
+    const CORRECT_SELECTORS = [
+        '.correctAnswerBx .answerCon',
+        '.correctAnswer .answerCon',
+        '.correctAnswerContent',
+        '.rightAnswerContent',
+        '.mark_answer .mark_key .colorGreen .stuAnswerContent',
+        '.mark_answer .mark_key .colorGreen .rightAnswerContent',
+        '.mark_answer .mark_key .colorGreen',
+        '.correctAnswerBx',
+        '.correctAnswer',
+    ];
+    const FILL_CORRECT_SELECTORS = [
+        '.mark_answer .mark_fill dd.colorGreen',
+        '.mark_answer .mark_fill.colorGreen dd',
+        '.mark_fill dd.colorGreen',
+        '.mark_fill.colorGreen dd',
+    ];
+    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    function decodeEntities(text) {
+        return text
+            .replace(/&nbsp;/giu, ' ')
+            .replace(/&lt;/giu, '<')
+            .replace(/&gt;/giu, '>')
+            .replace(/&quot;/giu, '"')
+            .replace(/&#39;|&apos;/giu, "'")
+            .replace(/&amp;/giu, '&');
+    }
+    function hiddenStyle(element) {
+        const style = element.getAttribute('style') ?? '';
+        return /display\s*:\s*none/iu.test(style);
+    }
+    /** 节点自身或它到 container 之间的任一层被 inline 隐藏 */
+    function isHiddenWithin(element, container) {
+        let node = element;
+        while (node && node !== container.parentElement) {
+            if ((0, dom_6.isHidden)(node) || hiddenStyle(node))
+                return true;
+            node = node.parentElement;
+        }
+        return false;
+    }
+    /** 去掉元素里 `display:none` / `[hidden]` 的子树后再拼文本，避免读到隐藏的答案模板 */
+    function visibleElementClone(element) {
+        try {
+            const clone = element.cloneNode(true);
+            clone.querySelectorAll('*').forEach((node) => {
+                const tag = node.tagName?.toUpperCase() ?? '';
+                if (SKIP_TAGS.has(tag) || (0, dom_6.isHidden)(node) || hiddenStyle(node)) {
+                    node.parentNode?.removeChild(node);
+                }
+            });
+            return clone;
+        }
+        catch {
+            return null;
+        }
+    }
+    /** 元素正文：块级换行保留成 \n，标签剥掉、实体还原（简答题多段答案需要换行） */
+    function richTextOf(element) {
+        const source = visibleElementClone(element) ?? element;
+        const inner = typeof source.innerHTML === 'string' ? source.innerHTML : '';
+        if (!inner)
+            return (0, text_11.normalizeWhitespace)(source.textContent ?? '');
+        const spaced = inner
+            .replace(/<\s*br\s*\/?>/giu, '\n')
+            .replace(/<\/\s*(?:p|div|li|h[1-6]|tr|dd|dt)\s*>/giu, '\n')
+            .replace(/<[^>]*>/gu, '');
+        return (0, text_11.normalizeWhitespace)(decodeEntities(spaced));
+    }
+    function stripAnswerLabel(text) {
+        return (0, text_11.normalizeWhitespace)(text.replace(LABEL_PREFIX, '')).trim();
+    }
+    /** 文本里「正确答案」标签之后的部分；标签不在开头（同块里先出现我的答案）也能取到 */
+    function residualAfterLabel(text) {
+        const matched = text.match(new RegExp(`(?:^|[\\s>])(?:${ANSWER_LABELS})\\s*[:：]?\\s*([\\s\\S]*)$`, 'u'));
+        if (!matched?.[1])
+            return '';
+        return cutOtherSections(matched[1]).trim();
+    }
+    function cutOtherSections(text) {
+        const matched = text.match(OTHER_SECTION_SPLIT);
+        if (!matched || matched.index === undefined)
+            return text;
+        return text.slice(0, matched.index);
+    }
+    function normalizeKindAnswer(raw, kind) {
+        const trimmed = raw.trim();
+        if (!trimmed)
+            return '';
+        if (kind === 'essay')
+            return trimmed.replace(/\n{3,}/gu, '\n\n');
+        const inline = (0, text_11.normalizeInlineWhitespace)(trimmed);
+        if (!inline)
+            return '';
+        if (kind === 'judge') {
+            if (/^(?:正确|对|是|真|√|✓|true|t|yes|y)$/iu.test(inline))
+                return '对';
+            if (/^(?:错误|错|否|假|×|✕|x|false|f|no|n)$/iu.test(inline))
+                return '错';
+            return inline;
+        }
+        if (kind === 'single' || kind === 'multiple') {
+            const letters = inline.replace(/[\s,，、;；/|]+/gu, '').toUpperCase();
+            if (/^[A-H]{1,8}$/u.test(letters))
+                return Array.from(new Set(letters)).sort().join('');
+            return inline;
+        }
+        return inline;
+    }
+    function readBySelectors(container, kind) {
+        const collect = (selectors, join) => {
+            for (const selector of selectors) {
+                const texts = [];
+                for (const element of (0, dom_6.queryAll)(container, selector)) {
+                    if (isHiddenWithin(element, container))
+                        continue;
+                    const text = normalizeKindAnswer(stripAnswerLabel(richTextOf(element)), kind);
+                    if (!text)
+                        continue;
+                    if (!join)
+                        return text;
+                    texts.push(text);
+                }
+                if (join && texts.length > 0)
+                    return Array.from(new Set(texts)).join('｜');
+            }
+            return '';
+        };
+        if (kind === 'blank') {
+            const fill = collect(FILL_CORRECT_SELECTORS, true);
+            if (fill)
+                return fill;
+        }
+        return collect(CORRECT_SELECTORS, kind === 'blank');
+    }
+    /** 直接子节点里带「正确答案」文本的元素（标签可能包在 span/div 里，也可能和答案同节点） */
+    function labelElements(container) {
+        const hits = [];
+        for (const element of (0, dom_6.queryAll)(container, '*')) {
+            const tag = element.tagName?.toUpperCase() ?? '';
+            if (SKIP_TAGS.has(tag))
+                continue;
+            if (isHiddenWithin(element, container))
+                continue;
+            let hit = false;
+            for (const child of Array.from(element.childNodes)) {
+                if (child.nodeType !== 3)
+                    continue;
+                if (LABEL_PATTERN.test(String(child.nodeValue ?? ''))) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit)
+                hits.push(element);
+        }
+        return hits;
+    }
+    function readFromLabelElement(labelElement, container, kind) {
+        // 1) 标签与答案同节点：`<span>正确答案：B</span>`，或整块文本里「正确答案：」在中间
+        const own = normalizeKindAnswer(residualAfterLabel(richTextOf(labelElement)), kind);
+        if (own)
+            return own;
+        // 2) 父级块：`<div class="correctAnswer">正确答案：</div>` 的下一个同名块，
+        //    或 `<span>正确答案：</span><span>C</span>` 同父级 —— 父级文本去掉标签就是答案。
+        //    父级里若还包含「我的答案」就不整块取，避免把用户答案当成正确答案。
+        let node = labelElement.parentElement;
+        for (let depth = 0; node && depth < 4 && node !== container; depth += 1) {
+            if (isHiddenWithin(node, container)) {
+                node = node.parentElement;
+                continue;
+            }
+            const full = richTextOf(node);
+            if (!USER_ANSWER_TEXT.test(full)) {
+                const residual = normalizeKindAnswer(residualAfterLabel(full), kind);
+                if (residual)
+                    return residual;
+            }
+            node = node.parentElement;
+        }
+        // 3) 标签元素自己的后续兄弟节点（标签与答案各是一个 span / div 的紧凑结构）
+        let sibling = labelElement.nextElementSibling;
+        for (let step = 0; sibling && step < 6; step += 1, sibling = sibling.nextElementSibling) {
+            if (isHiddenWithin(sibling, container))
+                continue;
+            const text = richTextOf(sibling);
+            if (USER_ANSWER_TEXT.test(text) || /答案解析/u.test(text))
+                continue;
+            const answer = normalizeKindAnswer(stripAnswerLabel(cutOtherSections(text)), kind);
+            if (answer)
+                return answer;
+        }
+        return '';
+    }
+    function readCorrectAnswer(container, kind) {
+        const bySelector = readBySelectors(container, kind);
+        if (bySelector)
+            return bySelector;
+        for (const element of labelElements(container)) {
+            const answer = readFromLabelElement(element, container, kind);
+            if (answer)
+                return answer;
+        }
+        return '';
+    }
+    function resolveReviewKind(container, qid) {
+        const resolved = (0, kind_3.resolveKind)(container, qid);
+        if (resolved.source !== 'fallback')
+            return resolved.kind;
+        return ((0, kind_3.detectKindFromText)(container.getAttribute('typeName') ?? '', container.getAttribute('typename') ?? '', container.getAttribute('data-question-type') ?? '') ?? resolved.kind);
+    }
+    /** 该题块是否属于解析页（带「正确答案」文字，或有正确答案容器） */
+    function looksLikeReviewQuestion(container) {
+        if (LABEL_PATTERN.test(container.textContent ?? ''))
+            return true;
+        return (container.querySelector('.correctAnswerBx, .correctAnswerContent, .correctAnswer, .rightAnswerContent, .mark_answer .mark_key .colorGreen') !== null);
+    }
+    /**
+     * 扫描所有同源文档，提取解析页上的正确答案。
+     *
+     * 普通答题页 / 已清空的重做页没有「正确答案」文本，返回空列表；只有带正确答案的
+     * 题目才产出条目，题号缺失时按扫描顺序补位。
+     */
+    function readReviewAnswers(root = document) {
+        const answers = [];
+        let total = 0;
+        let title = '';
+        for (const doc of (0, frames_3.collectDocuments)(root)) {
+            let docTitle = '';
+            for (const container of (0, scan_1.collectContainers)(doc)) {
+                if ((0, dom_6.isHidden)(container))
+                    continue;
+                if (!looksLikeReviewQuestion(container))
+                    continue;
+                total += 1;
+                const qid = (0, scan_1.resolveQid)(container);
+                const kind = resolveReviewKind(container, qid);
+                const answer = readCorrectAnswer(container, kind);
+                if (!answer)
+                    continue;
+                const number = (0, kind_3.parseNumberFromTitle)(container) ?? total;
+                answers.push({ number, kind, answer });
+                if (!docTitle)
+                    docTitle = (0, scan_1.readPageTitle)(doc);
+            }
+            if (!title && docTitle)
+                title = docTitle;
+        }
+        return { title, answers, total };
+    }
+    /**
+     * 把解析页提取到的正确答案整理成「粘贴答案」输入框的内容。
+     *
+     * 用与「导出答案」相同的 `{ title, answers: [{ number, type, answer }] }` JSON：
+     * 简答题的多段答案能保留换行，导回来时与解析器 / 匹配器完全兼容。
+     */
+    function buildReviewAnswerText(result, title = '') {
+        const exported = {
+            title: (title || result.title).trim(),
+            answers: result.answers.map((item) => ({
+                number: item.number,
+                type: types_4.QUESTION_KIND_LABELS[item.kind],
+                answer: item.answer,
+            })),
+        };
+        return (0, export_1.serializeAnswerExport)(exported);
+    }
+});
 define("utils/async", ["require", "exports"], function (require, exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -4663,7 +4944,7 @@ define("utils/async", ["require", "exports"], function (require, exports) {
         return Math.round(min + Math.random() * (max - min));
     }
 });
-define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/text"], function (require, exports, env_2, text_11) {
+define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/text"], function (require, exports, env_2, text_12) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.scrollIntoViewSafe = scrollIntoViewSafe;
@@ -4743,7 +5024,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
         dispatch(input, 'keyup');
         input.blur?.();
         dispatch(input, 'blur');
-        return (0, text_11.normalizeInlineWhitespace)(input.value) === (0, text_11.normalizeInlineWhitespace)(value);
+        return (0, text_12.normalizeInlineWhitespace)(input.value) === (0, text_12.normalizeInlineWhitespace)(value);
     }
     /** 写 contenteditable 区域（部分版本的简答题不用 UEditor） */
     function writeEditable(element, text) {
@@ -4814,7 +5095,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
         return (0, env_2.callPageFunction)('saveWork', host, { silentSuccess: true });
     }
 });
-define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], function (require, exports, text_12, dom_actions_1) {
+define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], function (require, exports, text_13, dom_actions_1) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.readSelectedKeys = readSelectedKeys;
@@ -4907,7 +5188,7 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
                 (0, dom_actions_1.clickLikeUser)(option.element);
         }
         let actual = readSelectedKeys(target);
-        const hiddenValue = (0, text_12.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
+        const hiddenValue = (0, text_13.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
         // 隐藏域才是提交时真正发出去的值：界面类名被改版时它通常还是对的
         if (actual === expected || sortLetters(hiddenValue) === expected) {
             return { ok: true, actual: actual || hiddenValue, message: '' };
@@ -4915,20 +5196,20 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
         // 页面没有绑定 onclick（或 handler 失效）时用隐藏域兜底
         forceSelect(target, expected.split(''));
         actual = readSelectedKeys(target);
-        const afterForce = (0, text_12.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
+        const afterForce = (0, text_13.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
         if (actual === expected || sortLetters(afterForce) === expected) {
             return { ok: true, actual: actual || afterForce, message: '页面点击未生效，已按隐藏域兜底，提交前请确认' };
         }
         return { ok: false, actual, message: `期望 ${expected}，实际 ${actual || '空'}` };
     }
 });
-define("fill/text", ["require", "exports", "extractors/controls", "utils/text", "fill/dom-actions"], function (require, exports, controls_2, text_13, dom_actions_2) {
+define("fill/text", ["require", "exports", "extractors/controls", "utils/text", "fill/dom-actions"], function (require, exports, controls_2, text_14, dom_actions_2) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.applyBlank = applyBlank;
     exports.applyEssay = applyEssay;
     function sameText(left, right) {
-        const normalize = (value) => (0, text_13.normalizeInlineWhitespace)(value)
+        const normalize = (value) => (0, text_14.normalizeInlineWhitespace)(value)
             .replace(/[\s，,。.；;：:、]/gu, '')
             .toLowerCase();
         return normalize(left) === normalize(right);
@@ -5002,7 +5283,7 @@ define("fill/text", ["require", "exports", "extractors/controls", "utils/text", 
         return { ok: true, actual, message: actual.length < text.length ? '回读内容短于原文，请核对' : '' };
     }
 });
-define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill/dom-actions", "fill/text"], function (require, exports, async_1, choice_1, dom_actions_3, text_14) {
+define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill/dom-actions", "fill/text"], function (require, exports, async_1, choice_1, dom_actions_3, text_15) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.runPlans = runPlans;
@@ -5067,10 +5348,10 @@ define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill
             let applied;
             try {
                 if (plan.target.kind === 'blank') {
-                    applied = (0, text_14.applyBlank)(plan.target, plan.values);
+                    applied = (0, text_15.applyBlank)(plan.target, plan.values);
                 }
                 else if (plan.target.kind === 'essay') {
-                    applied = (0, text_14.applyEssay)(plan.target, plan.text);
+                    applied = (0, text_15.applyEssay)(plan.target, plan.text);
                 }
                 else {
                     applied = (0, choice_1.applyChoice)(plan.target, plan.keys);
@@ -6472,12 +6753,14 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             .replace(/"/gu, '&quot;');
     }
 });
-define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "extractors/task-tabs", "fill/engine", "fill/dom-actions", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/async", "utils/text"], function (require, exports, types_4, parse_2, export_1, match_1, prompt_2, client_1, scan_1, task_tabs_1, engine_1, dom_actions_4, clipboard_1, download_1, settings_2, async_2, text_15) {
+define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "extractors/task-tabs", "extractors/review", "fill/engine", "fill/dom-actions", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/async", "utils/text"], function (require, exports, types_5, parse_2, export_2, match_1, prompt_2, client_1, scan_2, task_tabs_1, review_1, engine_1, dom_actions_4, clipboard_1, download_1, settings_2, async_2, text_16) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.AppController = void 0;
     // 切到题目任务卡后，答题 iframe 是异步加载 + 分批渲染的，最多等这么久
     const QUESTION_LOAD_TIMEOUT_MS = 9000;
+    // 解析页检测轮询间隔：题目 iframe 异步加载、重做/切章节也是局部刷新，用轻量轮询兜住
+    const REVIEW_WATCH_INTERVAL_MS = 1000;
     function planRow(plan, filled) {
         const { target } = plan;
         // 判断题显示「正确/错误」比显示 A/B 直观：页面上本来就是这两个词
@@ -6491,8 +6774,8 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 : judgeText || plan.keys.join('');
         return {
             number: target.number === null ? '?' : String(target.number),
-            kind: types_4.QUESTION_KIND_LABELS[target.kind],
-            answer: (0, text_15.truncate)(answer || (plan.answer?.answer ?? ''), 26),
+            kind: types_5.QUESTION_KIND_LABELS[target.kind],
+            answer: (0, text_16.truncate)(answer || (plan.answer?.answer ?? ''), 26),
             status: plan.status,
             note: plan.note,
             filled,
@@ -6518,13 +6801,39 @@ define("application/controller", ["require", "exports", "domain/types", "answers
              * 用对象身份记会让「已填」在重建后凭空消失。
              */
             this.filledIds = new Set();
+            /** 上一次自动填进粘贴区的解析页答案文本：用于判断用户有没有手工改过输入框 */
+            this.autoAnswerText = '';
+            this.reviewTimer = null;
+            /**
+             * 扫描解析页并把正确答案写进「粘贴答案」输入框。
+             *
+             * 只在以下情况写：输入框为空，或内容仍是上次自动填入的文本（用户没改过）。
+             * 用户手工粘贴 / 编辑的内容绝不被覆盖；普通答题页 / 重做页扫描不到「正确答案」
+             * 时直接返回，清空后的粘贴区保留上一次自动填入的答案。
+             */
+            this.syncReviewAnswers = () => {
+                const result = (0, review_1.readReviewAnswers)(document);
+                if (result.answers.length === 0)
+                    return;
+                const current = this.panel.readText();
+                if (current.trim() && current !== this.autoAnswerText)
+                    return;
+                const text = (0, review_1.buildReviewAnswerText)(result, result.title || this.scan.title);
+                if (text === this.autoAnswerText)
+                    return;
+                this.autoAnswerText = text;
+                this.panel.writeText(text);
+                const missing = Math.max(0, result.total - result.answers.length);
+                this.panel.setStatus(`解析页：已自动读取 ${result.answers.length} 道正确答案放进答案粘贴区${missing > 0 ? `（另有 ${missing} 道没找到正确答案）` : ''}；点页面上的「重做」后再点「开始回填」即可`, 'ok');
+                this.panel.log(`解析页：自动读取正确答案 ${result.answers.length} 道并填入粘贴区`, 'ok');
+            };
             /** 面板被展开时调用：还没生成过计划就顺手扫一遍，避免看到空面板 */
             this.onPanelOpen = () => {
                 // 启动时已经扫过一次，展开面板不该再扫一遍（日志会出现两条一模一样的
                 // 「重新扫描完成」）。只有当初一题都没扫到时才补扫一次，应对页面加载较慢的情况。
                 if (this.scan.targets.length > 0)
                     return;
-                if (!(0, scan_1.isStudyShell)(document)) {
+                if (!(0, scan_2.isStudyShell)(document)) {
                     this.rescan();
                     return;
                 }
@@ -6540,7 +6849,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 });
             };
             this.rescan = () => {
-                this.scan = (0, scan_1.scanAllFrames)(document);
+                this.scan = (0, scan_2.scanAllFrames)(document);
                 this.panel.syncEnvironment();
                 this.filledIds.clear();
                 if (this.bank)
@@ -6555,11 +6864,12 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                         : `识别到 ${targets.length} 道题，但没有可写入的作答控件：这多半是已批阅/预览视图，请回到答题页再试`, fillable > 0 ? 'ok' : 'warn');
                 }
                 this.panel.log(`重新扫描完成：${targets.length} 道题，可回填 ${fillable} 道`);
+                this.syncReviewAnswers();
             };
             this.parseText = (text, source, autoStart = false) => {
                 // 每次解析都重扫一遍：切章节是 AJAX 局部刷新（URL 不变、脚本不重跑），
                 // 旧 scan 里的题目容器可能已经被销毁
-                this.scan = (0, scan_1.scanAllFrames)(document);
+                this.scan = (0, scan_2.scanAllFrames)(document);
                 if (this.scan.targets.length > 0) {
                     // 已经能看到题目：同步走完，点击「解析并预览」立刻出结果
                     this.applyParsedText(text, source, autoStart);
@@ -6567,7 +6877,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 }
                 void this.ensureQuestionsLoaded().then((ok) => {
                     if (!ok || this.scan.targets.length === 0) {
-                        this.panel.setStatus((0, scan_1.isStudyShell)(document)
+                        this.panel.setStatus((0, scan_2.isStudyShell)(document)
                             ? '当前章节没有找到题目：请确认任务卡里有「练习 / 测验 / 作业」并能打开'
                             : '当前页面没有识别到题目，无法生成回填计划', 'error');
                         return;
@@ -6582,13 +6892,13 @@ define("application/controller", ["require", "exports", "domain/types", "answers
              * 导出的文件可以直接用「导入文件」再读回来。浏览器不支持下载时退回复制到剪贴板。
              */
             this.exportAnswers = async () => {
-                const data = (0, export_1.buildAnswerExport)(this.plans, this.scan.title);
+                const data = (0, export_2.buildAnswerExport)(this.plans, this.scan.title);
                 if (!data) {
                     this.panel.setStatus('没有可导出的答案：先解析答案或完成一次 AI 直连', 'warn');
                     return;
                 }
-                const text = (0, export_1.serializeAnswerExport)(data);
-                const name = (0, export_1.exportFileName)(data.title);
+                const text = (0, export_2.serializeAnswerExport)(data);
+                const name = (0, export_2.exportFileName)(data.title);
                 if ((0, download_1.downloadText)(name, text)) {
                     this.panel.setStatus(`已导出 ${data.answers.length} 条答案：${name}`, 'ok');
                     this.panel.log(`导出答案 ${data.answers.length} 条 → ${name}`, 'ok');
@@ -6718,17 +7028,35 @@ define("application/controller", ["require", "exports", "domain/types", "answers
             this.rescan();
             this.panel.log(`页面：${this.scan.title || '未识别标题'}（${this.scan.targets.length} 道题）`);
             if (this.scan.targets.length === 0) {
-                this.panel.setStatus((0, scan_1.isStudyShell)(document)
+                this.panel.setStatus((0, scan_2.isStudyShell)(document)
                     ? '学习页面：题目还没加载。点开面板、点「复制 AI 提示词」或粘贴答案时，会自动切到题目任务卡并等待题目出现'
                     : '当前页面没有识别到可作答的题目；请确认已进入作业/考试/章节测验的答题页', 'warn');
             }
+            this.startReviewWatch();
+        }
+        /**
+         * 解析页（章节练习 / 章节测验已完成后的答卷详情）自动提取正确答案到粘贴区。
+         *
+         * 用户要「重做」刷分时，页面会清空所有选项；先趁解析页还在，把页面上写着的
+         * 「正确答案」原样存进粘贴区，重做后点「开始回填」即可。用轮询而不是只在挂载时
+         * 扫一次：题目 iframe 是懒加载的，重做 / 切章节也会换掉内层文档。
+         */
+        startReviewWatch() {
+            if (this.reviewTimer !== null)
+                return;
+            if (typeof setInterval !== 'function')
+                return;
+            const timer = setInterval(() => this.syncReviewAnswers(), REVIEW_WATCH_INTERVAL_MS);
+            // Node 单测 / e2e 里 Node 的定时器会拖住进程退出，浏览器里没有 unref
+            timer.unref?.();
+            this.reviewTimer = timer;
         }
         /**
          * 等题目出现：章节练习 / 测验的任务卡是懒加载的，停在「视频」卡时页面里根本没有答题 iframe
          * （真实地址只在 `_src` 上）。先扫一次；没有题目就把题目类任务卡点开，再轮询等答题页渲染出题目。
          */
         async ensureQuestionsLoaded(timeoutMs = QUESTION_LOAD_TIMEOUT_MS) {
-            this.scan = (0, scan_1.scanAllFrames)(document);
+            this.scan = (0, scan_2.scanAllFrames)(document);
             if (this.scan.targets.length > 0)
                 return true;
             const state = (0, task_tabs_1.activateQuestionTab)(document);
@@ -6738,7 +7066,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
             const deadline = Date.now() + timeoutMs;
             while (Date.now() < deadline) {
                 await (0, async_2.sleep)(300);
-                const next = (0, scan_1.scanAllFrames)(document);
+                const next = (0, scan_2.scanAllFrames)(document);
                 if (next.targets.length > 0) {
                     this.scan = next;
                     return true;
@@ -6767,7 +7095,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
         ;
         /** 开始回填前重扫一次：章节/任务卡可能已经换过，旧计划里的题目容器作废 */
         async startPlans() {
-            this.scan = (0, scan_1.scanAllFrames)(document);
+            this.scan = (0, scan_2.scanAllFrames)(document);
             if (this.scan.targets.length === 0) {
                 if (!(await this.ensureQuestionsLoaded())) {
                     this.panel.setStatus('当前页面没有识别到题目：请切到题目任务卡，或重新粘贴答案后再试', 'warn');
@@ -6833,6 +7161,12 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 return;
             const ready = this.plans.filter((plan) => plan.status === 'ready');
             if (ready.length === 0) {
+                // 还停在解析页就点了回填：页面是只读的，没有可写入控件，明确告诉用户先点「重做」
+                const review = (0, review_1.readReviewAnswers)(document);
+                if (review.answers.length > 0) {
+                    this.panel.setStatus(`当前是解析页（只读），正确答案已放进答案粘贴区（${review.answers.length} 道）：请先点页面上的「重做」，再点「开始回填」`, 'warn');
+                    return;
+                }
                 // 「跳过已有作答」默认开着，整卷都答过时这里最容易让人以为按钮坏了，
                 // 所以把「为什么不用填」直接写清楚，并告诉用户去哪儿关掉
                 const skipped = this.plans.filter((plan) => plan.status === 'skip-filled').length;
@@ -6862,7 +7196,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                             this.renderPlans();
                         }
                         this.updateStats();
-                        const label = `#${plan.target.number ?? '?'} ${types_4.QUESTION_KIND_LABELS[plan.target.kind]} → ${result.expected || '空'}`;
+                        const label = `#${plan.target.number ?? '?'} ${types_5.QUESTION_KIND_LABELS[plan.target.kind]} → ${result.expected || '空'}`;
                         if (result.ok) {
                             this.panel.log(`${label} ✓${result.message ? `（${result.message}）` : ''} [${done}/${total}]`, result.message ? 'warn' : 'ok');
                         }
@@ -6901,7 +7235,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
     }
     exports.AppController = AppController;
 });
-define("main", ["require", "exports", "application/controller", "app-config", "extractors/scan", "infrastructure/settings", "ui/panel"], function (require, exports, controller_1, app_config_3, scan_2, settings_3, panel_1) {
+define("main", ["require", "exports", "application/controller", "app-config", "extractors/scan", "infrastructure/settings", "ui/panel"], function (require, exports, controller_1, app_config_3, scan_3, settings_3, panel_1) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     const MAX_WAIT_ROUNDS = 24;
@@ -6964,9 +7298,9 @@ define("main", ["require", "exports", "application/controller", "app-config", "e
      * 3. 是学生学习页 / 知识卡片页（`#coursetree`、任务卡栏）：题目可能还没加载，也要给入口。
      */
     function shouldMount() {
-        if ((0, scan_2.hasQuestionContainers)(document) || (0, scan_2.hasQuestionContainersAnywhere)(document))
+        if ((0, scan_3.hasQuestionContainers)(document) || (0, scan_3.hasQuestionContainersAnywhere)(document))
             return true;
-        return (0, scan_2.isStudyShell)(document);
+        return (0, scan_3.isStudyShell)(document);
     }
     /**
      * 等页面把题目渲染出来再挂面板。
