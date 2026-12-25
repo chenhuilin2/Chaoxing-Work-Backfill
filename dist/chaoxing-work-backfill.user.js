@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.3
+// @version      1.6.4
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；章节练习解析页自动读取正确答案到粘贴区，重做后一键回填；可选大模型直连（仅向白名单接口发送题目）
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.3';
+    exports.APP_VERSION = '1.6.4';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -5467,6 +5467,7 @@ define("infrastructure/settings", ["require", "exports", "app-config"], function
         delayMs: 1200,
         skipAnswered: true,
         dryRun: false,
+        aiEnabled: false,
         aiEndpoint: 'https://api.deepseek.com/v1/chat/completions',
         aiKey: '',
         aiModel: 'deepseek-chat',
@@ -5495,6 +5496,7 @@ define("infrastructure/settings", ["require", "exports", "app-config"], function
             delayMs: clampNumber(raw.delayMs, 200, 20000, exports.DEFAULT_SETTINGS.delayMs),
             skipAnswered: typeof raw.skipAnswered === 'boolean' ? raw.skipAnswered : exports.DEFAULT_SETTINGS.skipAnswered,
             dryRun: typeof raw.dryRun === 'boolean' ? raw.dryRun : exports.DEFAULT_SETTINGS.dryRun,
+            aiEnabled: typeof raw.aiEnabled === 'boolean' ? raw.aiEnabled : exports.DEFAULT_SETTINGS.aiEnabled,
             aiEndpoint: typeof raw.aiEndpoint === 'string' && raw.aiEndpoint ? raw.aiEndpoint : exports.DEFAULT_SETTINGS.aiEndpoint,
             aiKey: typeof raw.aiKey === 'string' ? raw.aiKey : '',
             aiModel: typeof raw.aiModel === 'string' && raw.aiModel ? raw.aiModel : exports.DEFAULT_SETTINGS.aiModel,
@@ -6076,6 +6078,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
       <div class="cwb-divider"><span>AI 直连接口</span></div>
 
       <div class="cwb-settings-body">
+        <label class="cwb-check"><input data-setting="aiEnabled" type="checkbox" /><span>启用 AI 答题</span></label>
         <label class="cwb-field"><span>接口地址（OpenAI 兼容）</span>
           <input class="cwb-input" data-setting="aiEndpoint" type="text" spellcheck="false" />
         </label>
@@ -6504,7 +6507,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                     return;
                 if (target.matches('[data-setting="aiEndpoint"]'))
                     this.syncAiEndpointNote();
-                if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"]')) {
+                if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"], [data-setting="aiEnabled"]')) {
                     this.syncAiHint();
                     this.syncAiButton();
                 }
@@ -6528,6 +6531,10 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                         this.syncDragCursor();
                     if (target.matches('[data-setting="rememberPanelPosition"]')) {
                         this.applyPosition(target.checked ? (0, settings_1.loadPanelPosition)() : null);
+                    }
+                    if (target.matches('[data-setting="aiEnabled"]')) {
+                        this.syncAiHint();
+                        this.syncAiButton();
                     }
                 }
             });
@@ -6622,9 +6629,9 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                 // 收起与设置入口任何时候都能点：跑到一半想改延时也拦不住
                 if (name === 'close' || name === 'open-settings' || name === 'close-settings')
                     return;
-                // AI 直连本来就要 Key：没填直接置灰，忙碌态解除后也不能顺手点亮
+                // AI 直连需要「启用 AI 答题」已勾选且有 Key：任一不满足直接置灰，忙碌态解除后也不能顺手点亮
                 if (name === 'run-ai') {
-                    button.disabled = busy || !this.readInput('aiKey');
+                    button.disabled = busy || !this.readChecked('aiEnabled') || !this.readInput('aiKey');
                     return;
                 }
                 button.disabled = busy;
@@ -6650,6 +6657,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                 delayMs: Math.round(Math.min(20, Math.max(0.2, delaySeconds)) * 1000),
                 skipAnswered: checked('skipAnswered'),
                 dryRun: checked('dryRun'),
+                aiEnabled: checked('aiEnabled'),
                 aiEndpoint: value('aiEndpoint').trim(),
                 aiKey: value('aiKey').trim(),
                 aiModel: value('aiModel').trim(),
@@ -6677,6 +6685,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             setValue('aiBatch', String(settings.aiBatch));
             setChecked('skipAnswered', settings.skipAnswered);
             setChecked('dryRun', settings.dryRun);
+            setChecked('aiEnabled', settings.aiEnabled);
             setChecked('enableDrag', settings.enableDrag);
             setChecked('rememberPanelPosition', settings.rememberPanelPosition);
             this.syncDragCursor();
@@ -6687,42 +6696,61 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
         readInput(name) {
             return this.root.querySelector(`[data-setting="${name}"]`)?.value.trim() ?? '';
         }
+        readChecked(name) {
+            return this.root.querySelector(`[data-setting="${name}"]`)?.checked ?? false;
+        }
         /**
          * 主界面上「AI 直连答题」下面那行小字：配置齐了就不占位，缺什么才提示并指向齿轮。
-         * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号。
+         * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号；先看是否启用，再看 Key 与接口地址。
          */
         syncAiHint() {
             const hint = this.root.querySelector('[data-role="ai-hint"]');
             if (!hint)
                 return;
+            const enabled = this.readChecked('aiEnabled');
             const endpoint = (0, hosts_2.checkAiEndpoint)(this.readInput('aiEndpoint'));
-            const missing = !this.readInput('aiKey')
-                ? '未填 API Key'
-                : endpoint.ok
-                    ? ''
-                    : endpoint.reason?.includes('还没有填写')
-                        ? '未填接口地址'
-                        : '接口地址需修正';
-            hint.textContent = missing ? `${missing}，点右上角设置（齿轮）填写` : '';
-            hint.hidden = !missing;
+            const missing = !enabled
+                ? '未启用 AI 答题'
+                : !this.readInput('aiKey')
+                    ? '未填 API Key'
+                    : endpoint.ok
+                        ? ''
+                        : endpoint.reason?.includes('还没有填写')
+                            ? '未填接口地址'
+                            : '接口地址需修正';
+            if (!missing) {
+                hint.textContent = '';
+                hint.hidden = true;
+                return;
+            }
+            hint.textContent = !enabled
+                ? `${missing}，点右上角设置（齿轮）勾选「启用 AI 答题」`
+                : `${missing}，点右上角设置（齿轮）填写`;
+            hint.hidden = false;
         }
         /** 控制器报错时把用户送到设置页：接口配置已经全都在那一页里 */
         expandAiConfig() {
             this.openSettings();
         }
         /**
-         * 「AI 直连答题」的可用性：没填 API Key 就置灰不可点。
+         * 「AI 直连答题」的可用性：必须先在设置里勾选「启用 AI 答题」并填好 API Key，否则置灰。
          *
-         * 以前点了才报错并跳到设置页，用户会以为按钮坏了；直接把不可用写在按钮上，
-         * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加 Key。
+         * 两项缺一不可：避免用户只是配置了接口就误点发请求；直接把不可用和原因写在按钮上，
+         * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加配置条件。
          */
         syncAiButton() {
             const button = this.root.querySelector('[data-action="run-ai"]');
             if (!button)
                 return;
-            const locked = !this.readInput('aiKey');
+            const enabled = this.readChecked('aiEnabled');
+            const hasKey = Boolean(this.readInput('aiKey'));
+            const locked = !enabled || !hasKey;
             button.dataset.locked = String(locked);
-            button.title = locked ? '未填 API Key：点右上角设置（齿轮）填写后再用' : '';
+            button.title = !enabled
+                ? '未启用 AI 答题：点右上角设置（齿轮）勾选「启用 AI 答题」'
+                : !hasKey
+                    ? '未填 API Key：点右上角设置（齿轮）填写后再用'
+                    : '';
             button.disabled = locked || this.busyAction !== null;
         }
         /**
@@ -6937,6 +6965,11 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 const targets = this.scan.targets.filter((target) => target.fillable);
                 if (targets.length === 0) {
                     this.panel.setStatus('当前页面没有可作答的题目', 'warn');
+                    return;
+                }
+                if (!this.settings.aiEnabled) {
+                    this.panel.expandAiConfig();
+                    this.panel.setStatus('请先在设置里勾选「启用 AI 答题」', 'error');
                     return;
                 }
                 if (!this.settings.aiKey.trim()) {

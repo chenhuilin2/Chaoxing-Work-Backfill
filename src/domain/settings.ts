@@ -5,6 +5,8 @@ export interface Settings {
   readonly skipAnswered: boolean;
   /** 只预览计划，不写入页面 */
   readonly dryRun: boolean;
+  /** 是否启用 AI 答题：默认关闭，需在设置页手动勾选后 AI 直连按钮才可用 */
+  readonly aiEnabled: boolean;
   readonly aiEndpoint: string;
   readonly aiKey: string;
   readonly aiModel: string;

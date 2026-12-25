@@ -1,6 +1,6 @@
 {
   "name": "chaoxing-work-backfill",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "private": true,
   "description": "TypeScript-based userscript that backfills answers into Chaoxing (学习通) quiz, homework and exam pages.",
   "license": "GPL-3.0-only",

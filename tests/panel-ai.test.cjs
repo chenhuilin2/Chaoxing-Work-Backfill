@@ -16,6 +16,7 @@ const baseSettings = {
   delayMs: 1200,
   skipAnswered: true,
   dryRun: false,
+  aiEnabled: true,
   aiEndpoint: 'https://api.deepseek.com/v1/chat/completions',
   aiKey: '',
   aiModel: 'deepseek-chat',
@@ -59,14 +60,75 @@ function setup(settings = baseSettings, overrides = {}) {
   };
 }
 
-test('接口字段收在设置页里，顺序为 接口 → Key → 模型 / 每批题数', () => {
+test('接口字段收在设置页里，顺序为 启用开关 → 接口 → Key → 模型 / 每批题数', () => {
   const { settingsPage } = setup();
   const names = [...settingsPage.querySelectorAll('[data-setting]')]
     .map((node) => node.dataset.setting)
     .filter((name) => name.startsWith('ai'));
-  assert.deepEqual(names, ['aiEndpoint', 'aiKey', 'aiModel', 'aiBatch']);
-  // 用户明确要求：Key 在「模型 / 每批题数」上方
+  assert.deepEqual(names, ['aiEnabled', 'aiEndpoint', 'aiKey', 'aiModel', 'aiBatch']);
+  // 用户明确要求：启用开关在接口地址上方，Key 在「模型 / 每批题数」上方
+  assert.ok(names.indexOf('aiEnabled') < names.indexOf('aiEndpoint'), '「启用 AI 答题」应该在接口地址上方');
   assert.ok(names.indexOf('aiKey') < names.indexOf('aiModel'), 'API Key 应该排在模型之前');
+});
+
+test('「启用 AI 答题」是设置页里的勾选项，默认关闭', () => {
+  installStorage();
+  const { loadSettings } = require('../.tmp/test/src/infrastructure/settings.js');
+  assert.equal(loadSettings().aiEnabled, false, '未保存过设置时默认关闭');
+
+  const { settingsPage } = setup({ ...baseSettings, aiEnabled: false });
+  const toggle = settingsPage.querySelector('[data-setting="aiEnabled"]');
+  assert.ok(toggle, '设置页缺少「启用 AI 答题」勾选项');
+  assert.equal(toggle.type, 'checkbox');
+  assert.equal(toggle.checked, false, '默认应为未勾选');
+  const label = toggle.closest('label');
+  assert.match(label.textContent, /启用 AI 答题/u);
+  // 紧挨着接口地址上方
+  const firstFieldLabel = settingsPage.querySelector('[data-setting="aiEndpoint"]').closest('label');
+  assert.ok(
+    toggle.closest('label').compareDocumentPosition(firstFieldLabel) & 4,
+    '「启用 AI 答题」应位于接口地址上方',
+  );
+});
+
+test('未启用 AI 答题时按钮置灰，填了 Key 也点不了；勾选后恢复', () => {
+  const { shadow, panel, hint } = setup({
+    ...baseSettings,
+    aiEnabled: false,
+    aiKey: 'sk-demo',
+  });
+  const button = shadow.querySelector('[data-action="run-ai"]');
+  assert.equal(button.disabled, true, '未启用时按钮应置灰');
+  assert.equal(button.dataset.locked, 'true');
+  assert.match(button.title, /启用 AI 答题/u, '应提示启用开关');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /未启用 AI 答题/u);
+  assert.match(hint.textContent, /齿轮|设置/u);
+
+  // 在设置页勾选「启用 AI 答题」→ 立即恢复可点、提示消失
+  const toggle = shadow.querySelector('[data-setting="aiEnabled"]');
+  toggle.checked = true;
+  toggle.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(button.disabled, false, '启用且有 Key 后应可点');
+  assert.equal(button.dataset.locked, 'false');
+  assert.equal(hint.hidden, true);
+
+  // 取消勾选 → 再次置灰、提示恢复
+  toggle.checked = false;
+  toggle.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(button.disabled, true, '取消启用后应重新置灰');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /未启用 AI 答题/u);
+});
+
+test('启用开关会随设置保存与回读', () => {
+  installStorage();
+  const { loadSettings, saveSettings } = require('../.tmp/test/src/infrastructure/settings.js');
+  const saved = saveSettings({ aiEnabled: true });
+  assert.equal(saved.aiEnabled, true);
+  assert.equal(loadSettings().aiEnabled, true);
+  saveSettings({ aiEnabled: false });
+  assert.equal(loadSettings().aiEnabled, false);
 });
 
 test('没填 Key 时主界面提示「未填 API Key」并指向齿轮', () => {

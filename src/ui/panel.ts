@@ -139,6 +139,7 @@ function template(): string {
       <div class="cwb-divider"><span>AI 直连接口</span></div>
 
       <div class="cwb-settings-body">
+        <label class="cwb-check"><input data-setting="aiEnabled" type="checkbox" /><span>启用 AI 答题</span></label>
         <label class="cwb-field"><span>接口地址（OpenAI 兼容）</span>
           <input class="cwb-input" data-setting="aiEndpoint" type="text" spellcheck="false" />
         </label>
@@ -594,7 +595,7 @@ export class Panel {
       const target = event.target as HTMLElement | null;
       if (!target?.matches('[data-setting]')) return;
       if (target.matches('[data-setting="aiEndpoint"]')) this.syncAiEndpointNote();
-      if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"]')) {
+      if (target.matches('[data-setting="aiEndpoint"], [data-setting="aiKey"], [data-setting="aiModel"], [data-setting="aiEnabled"]')) {
         this.syncAiHint();
         this.syncAiButton();
       }
@@ -616,6 +617,10 @@ export class Panel {
         if (target.matches('[data-setting="enableDrag"]')) this.syncDragCursor();
         if (target.matches('[data-setting="rememberPanelPosition"]')) {
           this.applyPosition((target as HTMLInputElement).checked ? loadPanelPosition() : null);
+        }
+        if (target.matches('[data-setting="aiEnabled"]')) {
+          this.syncAiHint();
+          this.syncAiButton();
         }
       }
     });
@@ -709,9 +714,9 @@ export class Panel {
       }
       // 收起与设置入口任何时候都能点：跑到一半想改延时也拦不住
       if (name === 'close' || name === 'open-settings' || name === 'close-settings') return;
-      // AI 直连本来就要 Key：没填直接置灰，忙碌态解除后也不能顺手点亮
+      // AI 直连需要「启用 AI 答题」已勾选且有 Key：任一不满足直接置灰，忙碌态解除后也不能顺手点亮
       if (name === 'run-ai') {
-        button.disabled = busy || !this.readInput('aiKey');
+        button.disabled = busy || !this.readChecked('aiEnabled') || !this.readInput('aiKey');
         return;
       }
       button.disabled = busy;
@@ -739,6 +744,7 @@ export class Panel {
       delayMs: Math.round(Math.min(20, Math.max(0.2, delaySeconds)) * 1000),
       skipAnswered: checked('skipAnswered'),
       dryRun: checked('dryRun'),
+      aiEnabled: checked('aiEnabled'),
       aiEndpoint: value('aiEndpoint').trim(),
       aiKey: value('aiKey').trim(),
       aiModel: value('aiModel').trim(),
@@ -765,6 +771,7 @@ export class Panel {
     setValue('aiBatch', String(settings.aiBatch));
     setChecked('skipAnswered', settings.skipAnswered);
     setChecked('dryRun', settings.dryRun);
+    setChecked('aiEnabled', settings.aiEnabled);
     setChecked('enableDrag', settings.enableDrag);
     setChecked('rememberPanelPosition', settings.rememberPanelPosition);
     this.syncDragCursor();
@@ -777,25 +784,39 @@ export class Panel {
     return this.root.querySelector<HTMLInputElement>(`[data-setting="${name}"]`)?.value.trim() ?? '';
   }
 
+  private readChecked(name: string): boolean {
+    return this.root.querySelector<HTMLInputElement>(`[data-setting="${name}"]`)?.checked ?? false;
+  }
+
   /**
    * 主界面上「AI 直连答题」下面那行小字：配置齐了就不占位，缺什么才提示并指向齿轮。
-   * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号。
+   * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号；先看是否启用，再看 Key 与接口地址。
    */
   private syncAiHint(): void {
     const hint = this.root.querySelector<HTMLElement>('[data-role="ai-hint"]');
     if (!hint) return;
 
+    const enabled = this.readChecked('aiEnabled');
     const endpoint = checkAiEndpoint(this.readInput('aiEndpoint'));
-    const missing = !this.readInput('aiKey')
-      ? '未填 API Key'
-      : endpoint.ok
-        ? ''
-        : endpoint.reason?.includes('还没有填写')
-          ? '未填接口地址'
-          : '接口地址需修正';
+    const missing = !enabled
+      ? '未启用 AI 答题'
+      : !this.readInput('aiKey')
+        ? '未填 API Key'
+        : endpoint.ok
+          ? ''
+          : endpoint.reason?.includes('还没有填写')
+            ? '未填接口地址'
+            : '接口地址需修正';
 
-    hint.textContent = missing ? `${missing}，点右上角设置（齿轮）填写` : '';
-    hint.hidden = !missing;
+    if (!missing) {
+      hint.textContent = '';
+      hint.hidden = true;
+      return;
+    }
+    hint.textContent = !enabled
+      ? `${missing}，点右上角设置（齿轮）勾选「启用 AI 答题」`
+      : `${missing}，点右上角设置（齿轮）填写`;
+    hint.hidden = false;
   }
 
   /** 控制器报错时把用户送到设置页：接口配置已经全都在那一页里 */
@@ -804,17 +825,23 @@ export class Panel {
   }
 
   /**
-   * 「AI 直连答题」的可用性：没填 API Key 就置灰不可点。
+   * 「AI 直连答题」的可用性：必须先在设置里勾选「启用 AI 答题」并填好 API Key，否则置灰。
    *
-   * 以前点了才报错并跳到设置页，用户会以为按钮坏了；直接把不可用写在按钮上，
-   * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加 Key。
+   * 两项缺一不可：避免用户只是配置了接口就误点发请求；直接把不可用和原因写在按钮上，
+   * 配合下面那行提示文字，一眼就知道缺什么。忙碌态归 setBusy 管，这里只叠加配置条件。
    */
   private syncAiButton(): void {
     const button = this.root.querySelector<HTMLButtonElement>('[data-action="run-ai"]');
     if (!button) return;
-    const locked = !this.readInput('aiKey');
+    const enabled = this.readChecked('aiEnabled');
+    const hasKey = Boolean(this.readInput('aiKey'));
+    const locked = !enabled || !hasKey;
     button.dataset.locked = String(locked);
-    button.title = locked ? '未填 API Key：点右上角设置（齿轮）填写后再用' : '';
+    button.title = !enabled
+      ? '未启用 AI 答题：点右上角设置（齿轮）勾选「启用 AI 答题」'
+      : !hasKey
+        ? '未填 API Key：点右上角设置（齿轮）填写后再用'
+        : '';
     button.disabled = locked || this.busyAction !== null;
   }
 

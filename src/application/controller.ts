@@ -312,6 +312,11 @@ export class AppController {
       this.panel.setStatus('当前页面没有可作答的题目', 'warn');
       return;
     }
+    if (!this.settings.aiEnabled) {
+      this.panel.expandAiConfig();
+      this.panel.setStatus('请先在设置里勾选「启用 AI 答题」', 'error');
+      return;
+    }
     if (!this.settings.aiKey.trim()) {
       this.panel.expandAiConfig();
       this.panel.setStatus('请先在「AI 直连」里填写 API Key', 'error');
