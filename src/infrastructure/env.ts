@@ -31,10 +31,29 @@ export interface UEditorLike {
   sync?: () => void;
 }
 
+/**
+ * 节点所属文档的 window。
+ *
+ * 章节练习 / 测验的题目在嵌套 iframe 里，而 `UE`、`saveQuestion`、`saveWork` 这些
+ * 页面函数挂在**内层 frame 自己的 window** 上。面板在最外层窗口运行，必须按题目节点
+ * 的 ownerDocument 找到正确的 window，否则在顶层 window 上一律 undefined。
+ */
+export function windowOf(node?: Element | null): PageWindow {
+  try {
+    const win = node?.ownerDocument?.defaultView as PageWindow | null | undefined;
+    if (win) return win;
+  } catch {
+    // 跨域取不到时退回当前 window
+  }
+  return pageWindow();
+}
+
 /** 取 UEditor 实例；页面没装编辑器时返回 null */
-export function getUEditor(id: string): UEditorLike | null {
+export function getUEditor(id: string, node?: Element | null): UEditorLike | null {
   if (!id) return null;
-  const win = pageWindow() as unknown as { UE?: { getEditor?: (name: string) => UEditorLike } };
+  const win = (node ? windowOf(node) : pageWindow()) as unknown as {
+    UE?: { getEditor?: (name: string) => UEditorLike };
+  };
   try {
     return win.UE?.getEditor?.(id) ?? null;
   } catch {
@@ -42,18 +61,20 @@ export function getUEditor(id: string): UEditorLike | null {
   }
 }
 
-/** 调用页面上的全局函数（addChoice / saveQuestion 等），失败返回 false */
-export function callPageFunction(name: string, ...args: unknown[]): boolean {
-  const target = (pageWindow() as unknown as Record<string, unknown>)[name];
+/** 调用页面上的全局函数（addChoice / saveQuestion 等），失败返回 false；node 用来定位正确的 window */
+export function callPageFunction(name: string, node?: Element | null, ...args: unknown[]): boolean {
+  const win = node ? windowOf(node) : pageWindow();
+  const target = (win as unknown as Record<string, unknown>)[name];
   if (typeof target !== 'function') return false;
   try {
-    (target as (...params: unknown[]) => unknown).apply(pageWindow(), args);
+    (target as (...params: unknown[]) => unknown).apply(win, args);
     return true;
   } catch {
     return false;
   }
 }
 
-export function hasPageFunction(name: string): boolean {
-  return typeof (pageWindow() as unknown as Record<string, unknown>)[name] === 'function';
+export function hasPageFunction(name: string, node?: Element | null): boolean {
+  const win = node ? windowOf(node) : pageWindow();
+  return typeof (win as unknown as Record<string, unknown>)[name] === 'function';
 }

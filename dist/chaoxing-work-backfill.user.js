@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.1
+// @version      1.6.2
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；可选大模型直连（仅向白名单接口发送题目），逐题填入并回读校验
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.1';
+    exports.APP_VERSION = '1.6.2';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -3820,6 +3820,48 @@ define("ai/client", ["require", "exports", "answers/prompt", "answers/parse", "i
         return { bank: mergeBanks(banks), errors };
     }
 });
+define("utils/frames", ["require", "exports"], function (require, exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.collectDocuments = collectDocuments;
+    /**
+     * 同源 iframe 文档遍历。
+     *
+     * 学习通的章节练习 / 章节测验是「学生学习页 → 知识卡片页 → 模块壳 → 答题页」四层
+     * iframe 链，题目在最里层。面板只在最外层窗口挂一份，扫描 / 回填都要靠这里把能进得去
+     * 的同源子文档逐层收集起来；跨域 iframe 读 contentDocument 会抛错，直接跳过。
+     */
+    const MAX_FRAME_DEPTH = 5;
+    function collectDocuments(root = document, maxDepth = MAX_FRAME_DEPTH) {
+        const out = [];
+        const seen = new Set();
+        const visit = (doc, depth) => {
+            if (!doc || seen.has(doc) || depth > maxDepth)
+                return;
+            seen.add(doc);
+            out.push(doc);
+            let frames = [];
+            try {
+                frames = Array.from(doc.querySelectorAll('iframe'));
+            }
+            catch {
+                return;
+            }
+            for (const frame of frames) {
+                let child = null;
+                try {
+                    child = frame.contentDocument ?? null;
+                }
+                catch {
+                    child = null;
+                }
+                visit(child, depth + 1);
+            }
+        };
+        visit(root, 0);
+        return out;
+    }
+});
 /**
  * 页面运行时访问层。
  *
@@ -3831,6 +3873,7 @@ define("infrastructure/env", ["require", "exports"], function (require, exports)
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.pageWindow = pageWindow;
+    exports.windowOf = windowOf;
     exports.getUEditor = getUEditor;
     exports.callPageFunction = callPageFunction;
     exports.hasPageFunction = hasPageFunction;
@@ -3845,11 +3888,29 @@ define("infrastructure/env", ["require", "exports"], function (require, exports)
         }
         return window;
     }
+    /**
+     * 节点所属文档的 window。
+     *
+     * 章节练习 / 测验的题目在嵌套 iframe 里，而 `UE`、`saveQuestion`、`saveWork` 这些
+     * 页面函数挂在**内层 frame 自己的 window** 上。面板在最外层窗口运行，必须按题目节点
+     * 的 ownerDocument 找到正确的 window，否则在顶层 window 上一律 undefined。
+     */
+    function windowOf(node) {
+        try {
+            const win = node?.ownerDocument?.defaultView;
+            if (win)
+                return win;
+        }
+        catch {
+            // 跨域取不到时退回当前 window
+        }
+        return pageWindow();
+    }
     /** 取 UEditor 实例；页面没装编辑器时返回 null */
-    function getUEditor(id) {
+    function getUEditor(id, node) {
         if (!id)
             return null;
-        const win = pageWindow();
+        const win = (node ? windowOf(node) : pageWindow());
         try {
             return win.UE?.getEditor?.(id) ?? null;
         }
@@ -3857,21 +3918,23 @@ define("infrastructure/env", ["require", "exports"], function (require, exports)
             return null;
         }
     }
-    /** 调用页面上的全局函数（addChoice / saveQuestion 等），失败返回 false */
-    function callPageFunction(name, ...args) {
-        const target = pageWindow()[name];
+    /** 调用页面上的全局函数（addChoice / saveQuestion 等），失败返回 false；node 用来定位正确的 window */
+    function callPageFunction(name, node, ...args) {
+        const win = node ? windowOf(node) : pageWindow();
+        const target = win[name];
         if (typeof target !== 'function')
             return false;
         try {
-            target.apply(pageWindow(), args);
+            target.apply(win, args);
             return true;
         }
         catch {
             return false;
         }
     }
-    function hasPageFunction(name) {
-        return typeof pageWindow()[name] === 'function';
+    function hasPageFunction(name, node) {
+        const win = node ? windowOf(node) : pageWindow();
+        return typeof win[name] === 'function';
     }
 });
 define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", "infrastructure/env"], function (require, exports, text_7, dom_3, env_1) {
@@ -3916,9 +3979,10 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
     function readControlValue(control) {
         if (!control)
             return '';
-        if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-            return (0, text_7.normalizeInlineWhitespace)(control.value ?? '');
-        }
+        // 跨 iframe 的节点 instanceof 会失败：按能力判断（input / textarea 才有 string value）
+        const value = control.value;
+        if (typeof value === 'string')
+            return (0, text_7.normalizeInlineWhitespace)(value);
         return (0, text_7.normalizeInlineWhitespace)(control.innerText ?? control.textContent ?? '');
     }
     function textToEditorHtml(text) {
@@ -3963,7 +4027,7 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
             return htmlToText(body.innerHTML ?? '');
         if (!editorId)
             return '';
-        const editor = (0, env_1.getUEditor)(editorId);
+        const editor = (0, env_1.getUEditor)(editorId, host);
         if (!editor?.getContent)
             return '';
         try {
@@ -4050,7 +4114,7 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
             const id = element.id || element.name;
             if (id === '' || editorContainer(element) === null)
                 return false;
-            return iframeEditableBody(element) !== null || (0, env_1.getUEditor)(id) !== null;
+            return iframeEditableBody(element) !== null || (0, env_1.getUEditor)(id, element) !== null;
         });
         if (editorBacked) {
             return {
@@ -4135,7 +4199,7 @@ define("extractors/controls", ["require", "exports", "utils/text", "utils/dom", 
                 return false;
             }
         }
-        const editor = (0, env_1.getUEditor)(editorId);
+        const editor = (0, env_1.getUEditor)(editorId, host);
         if (!editor?.setContent)
             return false;
         try {
@@ -4253,13 +4317,16 @@ define("extractors/stem", ["require", "exports", "utils/text", "utils/dom", "ext
         return text.length <= max ? text : `${text.slice(0, max)}…`;
     }
 });
-define("extractors/scan", ["require", "exports", "domain/types", "utils/text", "utils/dom", "extractors/controls", "extractors/kind", "extractors/options", "extractors/stem"], function (require, exports, types_3, text_9, dom_5, controls_1, kind_2, options_2, stem_1) {
+define("extractors/scan", ["require", "exports", "domain/types", "utils/text", "utils/dom", "utils/frames", "extractors/controls", "extractors/kind", "extractors/options", "extractors/stem"], function (require, exports, types_3, text_9, dom_5, frames_1, controls_1, kind_2, options_2, stem_1) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.readPageTitle = readPageTitle;
     exports.detectPageKind = detectPageKind;
     exports.scanQuestions = scanQuestions;
     exports.hasQuestionContainers = hasQuestionContainers;
+    exports.scanAllFrames = scanAllFrames;
+    exports.hasQuestionContainersAnywhere = hasQuestionContainersAnywhere;
+    exports.isStudyShell = isStudyShell;
     /** 题目容器候选，前面的优先（`.singleQuesId` 是学习通最外层、最完整的单题包裹） */
     const CONTAINER_SELECTORS = ['.singleQuesId', '.questionLi', '.TiMu.newTiMu', '.TiMu'];
     const TITLE_SELECTORS = [
@@ -4431,6 +4498,149 @@ define("extractors/scan", ["require", "exports", "domain/types", "utils/text", "
     function hasQuestionContainers(root = document) {
         return collectContainers(root).some((container) => !(0, dom_5.isHidden)(container));
     }
+    /**
+     * 跨同源 iframe 扫描。
+     *
+     * 章节练习 / 章节测验的题目在 3~4 层嵌套 iframe 的答题页里，面板挂在最外层窗口，
+     * 所以要把所有能访问的同源文档扫一遍再合并。外层文档若有章节标题（`#prev_title` /
+     * `.prev_title`）优先采用，否则用题目所在文档的标题。
+     */
+    function scanAllFrames(root = document) {
+        const targets = [];
+        let frame = null;
+        let pageKind = 'unknown';
+        for (const doc of (0, frames_1.collectDocuments)(root)) {
+            const result = scanQuestions(doc);
+            if (result.targets.length === 0)
+                continue;
+            if (frame === null) {
+                frame = doc;
+                pageKind = result.pageKind;
+            }
+            targets.push(...result.targets);
+        }
+        const outerTitle = readPageTitle(root);
+        const title = outerTitle || (frame ? readPageTitle(frame) : '');
+        return { targets, title, pageKind, frame };
+    }
+    /** 任意可访问的同源文档里是否有题目容器 */
+    function hasQuestionContainersAnywhere(root = document) {
+        return (0, frames_1.collectDocuments)(root).some((doc) => hasQuestionContainers(doc));
+    }
+    /**
+     * 是否学习通的学生学习页 / 知识卡片页：章节树或任务卡栏存在。
+     * 这类页面默认停在「视频」卡时没有任何题目 DOM，但面板仍应给出入口（点开后自动切任务卡）。
+     */
+    function isStudyShell(root = document) {
+        return (0, frames_1.collectDocuments)(root).some((doc) => doc.querySelector('#coursetree, #prev_tab, .prev_list') !== null);
+    }
+});
+define("extractors/task-tabs", ["require", "exports", "utils/frames", "utils/text"], function (require, exports, frames_2, text_10) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.findQuestionTab = findQuestionTab;
+    exports.isQuestionTabActive = isQuestionTabActive;
+    exports.activateQuestionTab = activateQuestionTab;
+    /**
+     * 学习通知识卡片页的「任务卡」切换栏（视频 / 章节测验 / 章节练习 / 作业 / 考试 …）。
+     *
+     * 来源：同作者 Chaoxing-Work-Export 项目的 task-tab-locator 实测结论 —— 任务卡内容是
+     * **懒加载**的：没被激活的卡，其内部 iframe 的真实地址只存在 `_src` 属性上，点击该卡
+     * 触发页面自己的 `changeDisplayContent()` 后才会写回 `src` 并把答题页加载出来。
+     * 所以章节练习 / 测验页停在「视频」卡时，整个页面没有任何题目 DOM，回填面板必须先把
+     * 题目类任务卡点开，才能等到答题 iframe 出现。
+     */
+    const TAB_BAR_SELECTORS = ['#prev_tab', '.prev_list', '.prev_ul'];
+    const TAB_ITEM_SELECTORS = ['li[role="option"]', '.prev_ul li', 'li'];
+    /** 承载题目的任务卡关键词（章节测验 / 作业 / 考试 / 章节练习 …） */
+    const QUESTION_TAB_PATTERN = /测验|作业|考试|练习|测试|自测/u;
+    const ACTIVE_CLASSES = ['active', 'on', 'cur', 'current', 'selected'];
+    function tabTitle(element) {
+        const candidates = [
+            element.getAttribute('title'),
+            element.querySelector('.spanText')?.textContent,
+            // 真实结构是 <span class="num">2</span><span class="spanText">章节测验</span>，兜底去序号
+            (element.textContent ?? '').replace(/^\d+\s*/u, ''),
+        ];
+        for (const candidate of candidates) {
+            const title = (0, text_10.normalizeInlineWhitespace)(candidate ?? '');
+            if (title)
+                return title;
+        }
+        return '';
+    }
+    function isActiveTab(element) {
+        if (element.getAttribute('aria-current') === 'true')
+            return true;
+        if (element.getAttribute('aria-selected') === 'true')
+            return true;
+        if (ACTIVE_CLASSES.some((className) => element.classList.contains(className)))
+            return true;
+        return Boolean(element.closest(ACTIVE_CLASSES.map((className) => `.${className}`).join(',')));
+    }
+    /** 任务卡栏可能在顶层文档，也可能在同源 iframe 里，逐层找先命中的文档 */
+    function tabBarDocument(root) {
+        for (const doc of (0, frames_2.collectDocuments)(root)) {
+            if (TAB_BAR_SELECTORS.some((selector) => doc.querySelector(selector) !== null))
+                return doc;
+        }
+        return null;
+    }
+    function tabElements(root) {
+        const doc = tabBarDocument(root);
+        if (!doc)
+            return [];
+        for (const barSelector of TAB_BAR_SELECTORS) {
+            const bar = doc.querySelector(barSelector);
+            if (!bar)
+                continue;
+            for (const itemSelector of TAB_ITEM_SELECTORS) {
+                const items = Array.from(bar.querySelectorAll(itemSelector)).filter((element) => tabTitle(element).length > 0);
+                if (items.length > 0)
+                    return items;
+            }
+        }
+        return [];
+    }
+    function findQuestionTab(root = document) {
+        return tabElements(root).find((element) => QUESTION_TAB_PATTERN.test(tabTitle(element))) ?? null;
+    }
+    function isQuestionTabActive(root = document) {
+        const tab = findQuestionTab(root);
+        return tab ? isActiveTab(tab) : false;
+    }
+    /**
+     * 确保题目类任务卡处于激活状态。
+     *
+     * 已激活返回 active；本次真的点了返回 switched；页面上没有任务卡栏或没有题目卡返回 missing。
+     * 点击方式与页面自身一致（mousedown / mouseup / click），触发挂在 li 上的 changeDisplayContent()。
+     */
+    function activateQuestionTab(root = document) {
+        const tab = findQuestionTab(root);
+        if (!tab)
+            return 'missing';
+        if (isActiveTab(tab))
+            return 'active';
+        try {
+            tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+        catch {
+            // 部分容器不支持 scrollIntoView 参数，忽略
+        }
+        try {
+            for (const type of ['mousedown', 'mouseup']) {
+                const event = typeof MouseEvent === 'function'
+                    ? new MouseEvent(type, { bubbles: true, cancelable: true })
+                    : new Event(type, { bubbles: true, cancelable: true });
+                tab.dispatchEvent(event);
+            }
+            tab.click();
+            return 'switched';
+        }
+        catch {
+            return 'missing';
+        }
+    }
 });
 define("utils/async", ["require", "exports"], function (require, exports) {
     "use strict";
@@ -4453,7 +4663,7 @@ define("utils/async", ["require", "exports"], function (require, exports) {
         return Math.round(min + Math.random() * (max - min));
     }
 });
-define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/text"], function (require, exports, env_2, text_10) {
+define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/text"], function (require, exports, env_2, text_11) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.scrollIntoViewSafe = scrollIntoViewSafe;
@@ -4493,7 +4703,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
         }
         try {
             for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
-                element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: (0, env_2.pageWindow)() }));
+                element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: (0, env_2.windowOf)(element) }));
             }
             return true;
         }
@@ -4509,10 +4719,10 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
      * 让框架的监听器收到变更（与头歌脚本处理 React 输入框的做法一致）。
      */
     function setNativeValue(input, value) {
-        const prototype = input instanceof HTMLTextAreaElement
-            ? HTMLTextAreaElement.prototype
-            : HTMLInputElement.prototype;
-        const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
+        // 用节点自己的原型找 value setter：跨 iframe 的节点 instanceof HTMLInputElement 会是 false，
+        // 而 Object.getPrototypeOf 不受 realm 影响
+        const prototype = Object.getPrototypeOf(input);
+        const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, 'value') : undefined;
         try {
             input.focus?.();
             if (descriptor?.set)
@@ -4533,7 +4743,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
         dispatch(input, 'keyup');
         input.blur?.();
         dispatch(input, 'blur');
-        return (0, text_10.normalizeInlineWhitespace)(input.value) === (0, text_10.normalizeInlineWhitespace)(value);
+        return (0, text_11.normalizeInlineWhitespace)(input.value) === (0, text_11.normalizeInlineWhitespace)(value);
     }
     /** 写 contenteditable 区域（部分版本的简答题不用 UEditor） */
     function writeEditable(element, text) {
@@ -4583,7 +4793,7 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
                 // 直接调用页面函数比点按钮更稳：学习通会把非当前空的容器设成
                 // pointer-events:none，按钮点得到 DOM 但收不到真实点击
                 const args = parseOnclickArgs(preferred, 'saveQuestion');
-                if (args.length >= 2 && (0, env_2.callPageFunction)('saveQuestion', args[0], args[1]))
+                if (args.length >= 2 && (0, env_2.callPageFunction)('saveQuestion', preferred, args[0], args[1]))
                     return true;
                 clickLikeUser(preferred);
                 return true;
@@ -4596,14 +4806,15 @@ define("fill/dom-actions", ["require", "exports", "infrastructure/env", "utils/t
      * `saveWork()`，它自己会 `syncAnswer` 把所有 UEditor 同步进隐藏域再统一 POST。
      * 逐题写完后再调一次，否则内容只留在编辑器里，刷新或关页就丢。
      */
-    function savePageWork() {
-        if (!(0, env_2.hasPageFunction)('saveWork'))
+    function savePageWork(host) {
+        // 题目在嵌套 iframe 里时，saveWork 挂在内层 window 上：按 host 所属文档找
+        if (!(0, env_2.hasPageFunction)('saveWork', host))
             return false;
         // silentSuccess：不弹「保存成功」的 toast，避免盖住面板上的回填结果
-        return (0, env_2.callPageFunction)('saveWork', { silentSuccess: true });
+        return (0, env_2.callPageFunction)('saveWork', host, { silentSuccess: true });
     }
 });
-define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], function (require, exports, text_11, dom_actions_1) {
+define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], function (require, exports, text_12, dom_actions_1) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.readSelectedKeys = readSelectedKeys;
@@ -4696,7 +4907,7 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
                 (0, dom_actions_1.clickLikeUser)(option.element);
         }
         let actual = readSelectedKeys(target);
-        const hiddenValue = (0, text_11.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
+        const hiddenValue = (0, text_12.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
         // 隐藏域才是提交时真正发出去的值：界面类名被改版时它通常还是对的
         if (actual === expected || sortLetters(hiddenValue) === expected) {
             return { ok: true, actual: actual || hiddenValue, message: '' };
@@ -4704,20 +4915,20 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
         // 页面没有绑定 onclick（或 handler 失效）时用隐藏域兜底
         forceSelect(target, expected.split(''));
         actual = readSelectedKeys(target);
-        const afterForce = (0, text_11.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
+        const afterForce = (0, text_12.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
         if (actual === expected || sortLetters(afterForce) === expected) {
             return { ok: true, actual: actual || afterForce, message: '页面点击未生效，已按隐藏域兜底，提交前请确认' };
         }
         return { ok: false, actual, message: `期望 ${expected}，实际 ${actual || '空'}` };
     }
 });
-define("fill/text", ["require", "exports", "extractors/controls", "utils/text", "fill/dom-actions"], function (require, exports, controls_2, text_12, dom_actions_2) {
+define("fill/text", ["require", "exports", "extractors/controls", "utils/text", "fill/dom-actions"], function (require, exports, controls_2, text_13, dom_actions_2) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.applyBlank = applyBlank;
     exports.applyEssay = applyEssay;
     function sameText(left, right) {
-        const normalize = (value) => (0, text_12.normalizeInlineWhitespace)(value)
+        const normalize = (value) => (0, text_13.normalizeInlineWhitespace)(value)
             .replace(/[\s，,。.；;：:、]/gu, '')
             .toLowerCase();
         return normalize(left) === normalize(right);
@@ -4791,7 +5002,7 @@ define("fill/text", ["require", "exports", "extractors/controls", "utils/text", 
         return { ok: true, actual, message: actual.length < text.length ? '回读内容短于原文，请核对' : '' };
     }
 });
-define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill/dom-actions", "fill/text"], function (require, exports, async_1, choice_1, dom_actions_3, text_13) {
+define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill/dom-actions", "fill/text"], function (require, exports, async_1, choice_1, dom_actions_3, text_14) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.runPlans = runPlans;
@@ -4856,10 +5067,10 @@ define("fill/engine", ["require", "exports", "utils/async", "fill/choice", "fill
             let applied;
             try {
                 if (plan.target.kind === 'blank') {
-                    applied = (0, text_13.applyBlank)(plan.target, plan.values);
+                    applied = (0, text_14.applyBlank)(plan.target, plan.values);
                 }
                 else if (plan.target.kind === 'essay') {
-                    applied = (0, text_13.applyEssay)(plan.target, plan.text);
+                    applied = (0, text_14.applyEssay)(plan.target, plan.text);
                 }
                 else {
                     applied = (0, choice_1.applyChoice)(plan.target, plan.keys);
@@ -6261,10 +6472,12 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             .replace(/"/gu, '&quot;');
     }
 });
-define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "fill/engine", "fill/dom-actions", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/text"], function (require, exports, types_4, parse_2, export_1, match_1, prompt_2, client_1, scan_1, engine_1, dom_actions_4, clipboard_1, download_1, settings_2, text_14) {
+define("application/controller", ["require", "exports", "domain/types", "answers/parse", "answers/export", "answers/match", "answers/prompt", "ai/client", "extractors/scan", "extractors/task-tabs", "fill/engine", "fill/dom-actions", "infrastructure/clipboard", "infrastructure/download", "infrastructure/settings", "utils/async", "utils/text"], function (require, exports, types_4, parse_2, export_1, match_1, prompt_2, client_1, scan_1, task_tabs_1, engine_1, dom_actions_4, clipboard_1, download_1, settings_2, async_2, text_15) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.AppController = void 0;
+    // 切到题目任务卡后，答题 iframe 是异步加载 + 分批渲染的，最多等这么久
+    const QUESTION_LOAD_TIMEOUT_MS = 9000;
     function planRow(plan, filled) {
         const { target } = plan;
         // 判断题显示「正确/错误」比显示 A/B 直观：页面上本来就是这两个词
@@ -6279,7 +6492,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
         return {
             number: target.number === null ? '?' : String(target.number),
             kind: types_4.QUESTION_KIND_LABELS[target.kind],
-            answer: (0, text_14.truncate)(answer || (plan.answer?.answer ?? ''), 26),
+            answer: (0, text_15.truncate)(answer || (plan.answer?.answer ?? ''), 26),
             status: plan.status,
             note: plan.note,
             filled,
@@ -6293,7 +6506,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
      */
     class AppController {
         constructor(panel, settings) {
-            this.scan = { targets: [], title: '', pageKind: 'unknown' };
+            this.scan = { targets: [], title: '', pageKind: 'unknown', frame: null };
             this.bank = null;
             this.plans = [];
             this.running = false;
@@ -6309,11 +6522,25 @@ define("application/controller", ["require", "exports", "domain/types", "answers
             this.onPanelOpen = () => {
                 // 启动时已经扫过一次，展开面板不该再扫一遍（日志会出现两条一模一样的
                 // 「重新扫描完成」）。只有当初一题都没扫到时才补扫一次，应对页面加载较慢的情况。
-                if (this.scan.targets.length === 0)
+                if (this.scan.targets.length > 0)
+                    return;
+                if (!(0, scan_1.isStudyShell)(document)) {
                     this.rescan();
+                    return;
+                }
+                // 章节练习 / 测验页：默认可能停在「视频」卡，题目 iframe 还没加载 —— 自动点开题目卡
+                void this.ensureQuestionsLoaded().then((ok) => {
+                    if (ok) {
+                        this.rescan();
+                        return;
+                    }
+                    if (this.scan.targets.length === 0) {
+                        this.panel.setStatus('没有等到题目：当前章节可能只有视频 / 文档，或任务卡里没有「章节练习 / 测验 / 作业」', 'warn');
+                    }
+                });
             };
             this.rescan = () => {
-                this.scan = (0, scan_1.scanQuestions)(document);
+                this.scan = (0, scan_1.scanAllFrames)(document);
                 this.panel.syncEnvironment();
                 this.filledIds.clear();
                 if (this.bank)
@@ -6330,28 +6557,23 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 this.panel.log(`重新扫描完成：${targets.length} 道题，可回填 ${fillable} 道`);
             };
             this.parseText = (text, source, autoStart = false) => {
-                if (!this.scan.targets.length)
-                    this.rescan();
-                if (this.scan.targets.length === 0) {
-                    this.panel.setStatus('当前页面没有识别到题目，无法生成回填计划', 'error');
+                // 每次解析都重扫一遍：切章节是 AJAX 局部刷新（URL 不变、脚本不重跑），
+                // 旧 scan 里的题目容器可能已经被销毁
+                this.scan = (0, scan_1.scanAllFrames)(document);
+                if (this.scan.targets.length > 0) {
+                    // 已经能看到题目：同步走完，点击「解析并预览」立刻出结果
+                    this.applyParsedText(text, source, autoStart);
                     return;
                 }
-                const bank = (0, parse_2.parseAnswerText)(text, { source });
-                if (bank.items.length === 0) {
-                    // 把第一个具体原因顶到状态栏：只说「请检查格式」，用户不知道该改哪里
-                    const reason = bank.warnings.find((warning) => warning.startsWith('JSON 解析失败')) ?? bank.warnings[0] ?? '';
-                    this.panel.setStatus(reason ? `没有解析出答案：${reason.slice(0, 80)}` : '没有从内容里解析出答案，请检查格式', 'error');
-                    for (const warning of bank.warnings.slice(0, 5))
-                        this.panel.log(warning, 'warn');
-                    return;
-                }
-                this.bank = bank;
-                this.panel.log(`解析到 ${bank.items.length} 条答案（来源：${source}）`, 'ok');
-                for (const warning of bank.warnings.slice(0, 5))
-                    this.panel.log(warning, 'warn');
-                this.rebuildPlans(true);
-                if (autoStart)
-                    void this.runFill();
+                void this.ensureQuestionsLoaded().then((ok) => {
+                    if (!ok || this.scan.targets.length === 0) {
+                        this.panel.setStatus((0, scan_1.isStudyShell)(document)
+                            ? '当前章节没有找到题目：请确认任务卡里有「练习 / 测验 / 作业」并能打开'
+                            : '当前页面没有识别到题目，无法生成回填计划', 'error');
+                        return;
+                    }
+                    this.applyParsedText(text, source, autoStart);
+                });
             };
             /**
              * 导出当前计划里的答案。
@@ -6376,6 +6598,9 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 this.panel.setStatus(copied ? '当前环境不支持下载，已把答案 JSON 复制到剪贴板' : '导出失败：请点「复制 AI 提示词」旁的文本框手动复制', copied ? 'warn' : 'error');
             };
             this.copyPrompt = async () => {
+                const ready = this.scan.targets.some((target) => target.fillable);
+                if (!ready && (await this.ensureQuestionsLoaded()))
+                    this.rescan();
                 const targets = this.scan.targets.filter((target) => target.fillable);
                 if (targets.length === 0) {
                     this.panel.setStatus('当前页面没有可作答的题目，无法生成提示词', 'warn');
@@ -6395,8 +6620,10 @@ define("application/controller", ["require", "exports", "domain/types", "answers
             this.runAi = async () => {
                 if (this.running)
                     return;
-                if (!this.scan.targets.length)
-                    this.rescan();
+                if (!this.scan.targets.length) {
+                    if (await this.ensureQuestionsLoaded())
+                        this.rescan();
+                }
                 const targets = this.scan.targets.filter((target) => target.fillable);
                 if (targets.length === 0) {
                     this.panel.setStatus('当前页面没有可作答的题目', 'warn');
@@ -6456,7 +6683,7 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                     this.parseText(text, 'paste', true);
                     return;
                 }
-                void this.runFill();
+                void this.startPlans();
             };
             this.stop = () => {
                 if (!this.running)
@@ -6491,8 +6718,65 @@ define("application/controller", ["require", "exports", "domain/types", "answers
             this.rescan();
             this.panel.log(`页面：${this.scan.title || '未识别标题'}（${this.scan.targets.length} 道题）`);
             if (this.scan.targets.length === 0) {
-                this.panel.setStatus('当前页面没有识别到可作答的题目；请确认已进入作业/考试/章节测验的答题页', 'warn');
+                this.panel.setStatus((0, scan_1.isStudyShell)(document)
+                    ? '学习页面：题目还没加载。点开面板、点「复制 AI 提示词」或粘贴答案时，会自动切到题目任务卡并等待题目出现'
+                    : '当前页面没有识别到可作答的题目；请确认已进入作业/考试/章节测验的答题页', 'warn');
             }
+        }
+        /**
+         * 等题目出现：章节练习 / 测验的任务卡是懒加载的，停在「视频」卡时页面里根本没有答题 iframe
+         * （真实地址只在 `_src` 上）。先扫一次；没有题目就把题目类任务卡点开，再轮询等答题页渲染出题目。
+         */
+        async ensureQuestionsLoaded(timeoutMs = QUESTION_LOAD_TIMEOUT_MS) {
+            this.scan = (0, scan_1.scanAllFrames)(document);
+            if (this.scan.targets.length > 0)
+                return true;
+            const state = (0, task_tabs_1.activateQuestionTab)(document);
+            if (state === 'missing')
+                return false;
+            this.panel.log(state === 'switched' ? '任务卡不在题目上，已点开题目任务卡，等待题目加载…' : '等待题目任务卡加载…');
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                await (0, async_2.sleep)(300);
+                const next = (0, scan_1.scanAllFrames)(document);
+                if (next.targets.length > 0) {
+                    this.scan = next;
+                    return true;
+                }
+            }
+            return false;
+        }
+        applyParsedText(text, source, autoStart) {
+            const bank = (0, parse_2.parseAnswerText)(text, { source });
+            if (bank.items.length === 0) {
+                // 把第一个具体原因顶到状态栏：只说「请检查格式」，用户不知道该改哪里
+                const reason = bank.warnings.find((warning) => warning.startsWith('JSON 解析失败')) ?? bank.warnings[0] ?? '';
+                this.panel.setStatus(reason ? `没有解析出答案：${reason.slice(0, 80)}` : '没有从内容里解析出答案，请检查格式', 'error');
+                for (const warning of bank.warnings.slice(0, 5))
+                    this.panel.log(warning, 'warn');
+                return;
+            }
+            this.bank = bank;
+            this.panel.log(`解析到 ${bank.items.length} 条答案（来源：${source}）`, 'ok');
+            for (const warning of bank.warnings.slice(0, 5))
+                this.panel.log(warning, 'warn');
+            this.rebuildPlans(true);
+            if (autoStart)
+                void this.runFill();
+        }
+        ;
+        /** 开始回填前重扫一次：章节/任务卡可能已经换过，旧计划里的题目容器作废 */
+        async startPlans() {
+            this.scan = (0, scan_1.scanAllFrames)(document);
+            if (this.scan.targets.length === 0) {
+                if (!(await this.ensureQuestionsLoaded())) {
+                    this.panel.setStatus('当前页面没有识别到题目：请切到题目任务卡，或重新粘贴答案后再试', 'warn');
+                    return;
+                }
+            }
+            if (this.bank)
+                this.rebuildPlans(false);
+            await this.runFill();
         }
         rebuildPlans(announce) {
             if (!this.bank)
@@ -6589,7 +6873,9 @@ define("application/controller", ["require", "exports", "domain/types", "answers
                 });
                 // 作业页没有按题的保存按钮：写完统一走页面的「暂时保存」，
                 // 它会把每个 UEditor 同步进隐藏域再提交，不然刷新就丢
-                if (summary.filled > 0 && !this.settings.dryRun && (0, dom_actions_4.savePageWork)()) {
+                if (summary.filled > 0 &&
+                    !this.settings.dryRun &&
+                    (0, dom_actions_4.savePageWork)(this.scan.frame?.body ?? null)) {
                     this.panel.log('已调用页面「暂时保存」，把答案同步到服务器', 'ok');
                 }
                 const notReady = this.plans.length - ready.length;
@@ -6646,16 +6932,54 @@ define("main", ["require", "exports", "application/controller", "app-config", "e
         panel.close();
     }
     /**
+     * 面板只挂一份：最外层能被脚本控制的窗口。
+     *
+     * 学习通的章节练习 / 章节测验是「学生学习页 → 知识卡片页 → 模块壳 → 答题页」四层
+     * iframe，每个同源 frame 都会跑一份脚本。如果各层各挂一个入口会叠出好几块，而且内层
+     * 面板看不到外层任务卡，所以统一由顶层窗口挂载、跨同源 iframe 扫描与回填；同源子帧
+     * 这里直接退出。若是被跨域站点 iframe 嵌入（读不到顶层文档），自己就当顶层。
+     */
+    function isOutermostReachableWindow() {
+        try {
+            const self = window.self;
+            const top = window.top;
+            if (!top || !self || self === top)
+                return true;
+            try {
+                void top.document;
+                return false;
+            }
+            catch {
+                return true;
+            }
+        }
+        catch {
+            return true;
+        }
+    }
+    /**
+     * 该不该挂面板：
+     * 1. 当前文档就有答题容器（普通作业 / 考试页）；
+     * 2. 同源子 iframe 里有答题容器（章节练习 / 测验停在题目卡上）；
+     * 3. 是学生学习页 / 知识卡片页（`#coursetree`、任务卡栏）：题目可能还没加载，也要给入口。
+     */
+    function shouldMount() {
+        if ((0, scan_2.hasQuestionContainers)(document) || (0, scan_2.hasQuestionContainersAnywhere)(document))
+            return true;
+        return (0, scan_2.isStudyShell)(document);
+    }
+    /**
      * 等页面把题目渲染出来再挂面板。
      *
-     * 只在**真正有答题容器**的文档里挂：学习通一个页面常套三四层 iframe，每个 frame 都会
-     * 跑一份脚本，若都挂面板会叠出好几块。少数页面的题目是异步渲染的，因此在 12 秒内
-     * 轮询等待，超时后安静退出，不在课程页留下一个永远点不出东西的按钮。
+     * 少数页面的题目是异步渲染的，因此在 12 秒内轮询等待，超时后安静退出，不在课程页留下
+     * 一个永远点不出东西的按钮。
      */
     function bootWhenReady(attempt = 0) {
         if (alreadyMounted())
             return;
-        if ((0, scan_2.hasQuestionContainers)(document)) {
+        if (!isOutermostReachableWindow())
+            return;
+        if (shouldMount()) {
             mount();
             return;
         }

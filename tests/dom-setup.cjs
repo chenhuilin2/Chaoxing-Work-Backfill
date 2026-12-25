@@ -58,6 +58,19 @@ if (typeof globalThis.addEventListener !== 'function') {
   };
 }
 
+/** 只解析成文档，不动全局 document：用来造嵌套 iframe 的内部文档 */
+function htmlToDocument(bodyHtml) {
+  const { document } = parseHTML(
+    `<!doctype html><html><head><title>t</title></head><body>${bodyHtml}</body></html>`,
+  );
+  return document;
+}
+
+/** linkedom 不会自动给 iframe 建内部文档，这里按真实同源 iframe 的行为挂上 */
+function attachFrameDocument(iframe, innerDocument) {
+  Object.defineProperty(iframe, 'contentDocument', { value: innerDocument, configurable: true });
+}
+
 function createDocument(bodyHtml) {
   const { document } = parseHTML(
     `<!doctype html><html><head><title>做作业</title></head><body>${bodyHtml}</body></html>`,
@@ -329,6 +342,8 @@ module.exports = {
   renderLabQuestion,
   installUEditorMock,
   attachIframeBody,
+  htmlToDocument,
+  attachFrameDocument,
   wireChoiceBehavior,
   installSaveRecorder,
 };

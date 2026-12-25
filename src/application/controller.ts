@@ -6,14 +6,23 @@ import { buildAnswerExport, exportFileName, serializeAnswerExport } from '../ans
 import { buildPlans, summarizePlans } from '../answers/match';
 import { buildClipboardPrompt } from '../answers/prompt';
 import { fetchAiAnswers } from '../ai/client';
-import { scanQuestions, type ScanResult } from '../extractors/scan';
+import {
+  isStudyShell,
+  scanAllFrames,
+  type MultiFrameScanResult,
+} from '../extractors/scan';
+import { activateQuestionTab } from '../extractors/task-tabs';
 import { runPlans } from '../fill/engine';
 import { savePageWork } from '../fill/dom-actions';
 import { copyText } from '../infrastructure/clipboard';
 import { downloadText } from '../infrastructure/download';
 import { loadSettings, saveSettings } from '../infrastructure/settings';
 import type { Panel, PlanRow } from '../ui/panel';
+import { sleep } from '../utils/async';
 import { truncate } from '../utils/text';
+
+// 切到题目任务卡后，答题 iframe 是异步加载 + 分批渲染的，最多等这么久
+const QUESTION_LOAD_TIMEOUT_MS = 9_000;
 
 function planRow(plan: FillPlan, filled: boolean): PlanRow {
   const { target } = plan;
@@ -47,7 +56,7 @@ function planRow(plan: FillPlan, filled: boolean): PlanRow {
 export class AppController {
   private readonly panel: Panel;
   private settings: Settings;
-  private scan: ScanResult = { targets: [], title: '', pageKind: 'unknown' };
+  private scan: MultiFrameScanResult = { targets: [], title: '', pageKind: 'unknown', frame: null };
   private bank: AnswerBank | null = null;
   private plans: FillPlan[] = [];
   private running = false;
@@ -70,7 +79,12 @@ export class AppController {
     this.rescan();
     this.panel.log(`页面：${this.scan.title || '未识别标题'}（${this.scan.targets.length} 道题）`);
     if (this.scan.targets.length === 0) {
-      this.panel.setStatus('当前页面没有识别到可作答的题目；请确认已进入作业/考试/章节测验的答题页', 'warn');
+      this.panel.setStatus(
+        isStudyShell(document)
+          ? '学习页面：题目还没加载。点开面板、点「复制 AI 提示词」或粘贴答案时，会自动切到题目任务卡并等待题目出现'
+          : '当前页面没有识别到可作答的题目；请确认已进入作业/考试/章节测验的答题页',
+        'warn',
+      );
     }
   }
 
@@ -78,11 +92,54 @@ export class AppController {
   onPanelOpen = (): void => {
     // 启动时已经扫过一次，展开面板不该再扫一遍（日志会出现两条一模一样的
     // 「重新扫描完成」）。只有当初一题都没扫到时才补扫一次，应对页面加载较慢的情况。
-    if (this.scan.targets.length === 0) this.rescan();
+    if (this.scan.targets.length > 0) return;
+    if (!isStudyShell(document)) {
+      this.rescan();
+      return;
+    }
+    // 章节练习 / 测验页：默认可能停在「视频」卡，题目 iframe 还没加载 —— 自动点开题目卡
+    void this.ensureQuestionsLoaded().then((ok) => {
+      if (ok) {
+        this.rescan();
+        return;
+      }
+      if (this.scan.targets.length === 0) {
+        this.panel.setStatus(
+          '没有等到题目：当前章节可能只有视频 / 文档，或任务卡里没有「章节练习 / 测验 / 作业」',
+          'warn',
+        );
+      }
+    });
   };
 
+  /**
+   * 等题目出现：章节练习 / 测验的任务卡是懒加载的，停在「视频」卡时页面里根本没有答题 iframe
+   * （真实地址只在 `_src` 上）。先扫一次；没有题目就把题目类任务卡点开，再轮询等答题页渲染出题目。
+   */
+  private async ensureQuestionsLoaded(timeoutMs = QUESTION_LOAD_TIMEOUT_MS): Promise<boolean> {
+    this.scan = scanAllFrames(document);
+    if (this.scan.targets.length > 0) return true;
+
+    const state = activateQuestionTab(document);
+    if (state === 'missing') return false;
+    this.panel.log(
+      state === 'switched' ? '任务卡不在题目上，已点开题目任务卡，等待题目加载…' : '等待题目任务卡加载…',
+    );
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(300);
+      const next = scanAllFrames(document);
+      if (next.targets.length > 0) {
+        this.scan = next;
+        return true;
+      }
+    }
+    return false;
+  }
+
   rescan = (): void => {
-    this.scan = scanQuestions(document);
+    this.scan = scanAllFrames(document);
     this.panel.syncEnvironment();
     this.filledIds.clear();
     if (this.bank) this.rebuildPlans(false);
@@ -101,11 +158,29 @@ export class AppController {
   };
 
   parseText = (text: string, source: string, autoStart = false): void => {
-    if (!this.scan.targets.length) this.rescan();
-    if (this.scan.targets.length === 0) {
-      this.panel.setStatus('当前页面没有识别到题目，无法生成回填计划', 'error');
+    // 每次解析都重扫一遍：切章节是 AJAX 局部刷新（URL 不变、脚本不重跑），
+    // 旧 scan 里的题目容器可能已经被销毁
+    this.scan = scanAllFrames(document);
+    if (this.scan.targets.length > 0) {
+      // 已经能看到题目：同步走完，点击「解析并预览」立刻出结果
+      this.applyParsedText(text, source, autoStart);
       return;
     }
+    void this.ensureQuestionsLoaded().then((ok) => {
+      if (!ok || this.scan.targets.length === 0) {
+        this.panel.setStatus(
+          isStudyShell(document)
+            ? '当前章节没有找到题目：请确认任务卡里有「练习 / 测验 / 作业」并能打开'
+            : '当前页面没有识别到题目，无法生成回填计划',
+          'error',
+        );
+        return;
+      }
+      this.applyParsedText(text, source, autoStart);
+    });
+  };
+
+  private applyParsedText(text: string, source: string, autoStart: boolean): void {
     const bank = parseAnswerText(text, { source });
     if (bank.items.length === 0) {
       // 把第一个具体原因顶到状态栏：只说「请检查格式」，用户不知道该改哪里
@@ -154,6 +229,8 @@ export class AppController {
   };
 
   copyPrompt = async (): Promise<void> => {
+    const ready = this.scan.targets.some((target) => target.fillable);
+    if (!ready && (await this.ensureQuestionsLoaded())) this.rescan();
     const targets = this.scan.targets.filter((target) => target.fillable);
     if (targets.length === 0) {
       this.panel.setStatus('当前页面没有可作答的题目，无法生成提示词', 'warn');
@@ -172,7 +249,9 @@ export class AppController {
 
   runAi = async (): Promise<void> => {
     if (this.running) return;
-    if (!this.scan.targets.length) this.rescan();
+    if (!this.scan.targets.length) {
+      if (await this.ensureQuestionsLoaded()) this.rescan();
+    }
     const targets = this.scan.targets.filter((target) => target.fillable);
     if (targets.length === 0) {
       this.panel.setStatus('当前页面没有可作答的题目', 'warn');
@@ -235,8 +314,24 @@ export class AppController {
       this.parseText(text, 'paste', true);
       return;
     }
-    void this.runFill();
+    void this.startPlans();
   };
+
+  /** 开始回填前重扫一次：章节/任务卡可能已经换过，旧计划里的题目容器作废 */
+  private async startPlans(): Promise<void> {
+    this.scan = scanAllFrames(document);
+    if (this.scan.targets.length === 0) {
+      if (!(await this.ensureQuestionsLoaded())) {
+        this.panel.setStatus(
+          '当前页面没有识别到题目：请切到题目任务卡，或重新粘贴答案后再试',
+          'warn',
+        );
+        return;
+      }
+    }
+    if (this.bank) this.rebuildPlans(false);
+    await this.runFill();
+  }
 
   stop = (): void => {
     if (!this.running) return;
@@ -382,7 +477,11 @@ export class AppController {
 
       // 作业页没有按题的保存按钮：写完统一走页面的「暂时保存」，
       // 它会把每个 UEditor 同步进隐藏域再提交，不然刷新就丢
-      if (summary.filled > 0 && !this.settings.dryRun && savePageWork()) {
+      if (
+        summary.filled > 0 &&
+        !this.settings.dryRun &&
+        savePageWork(this.scan.frame?.body ?? null)
+      ) {
         this.panel.log('已调用页面「暂时保存」，把答案同步到服务器', 'ok');
       }
 

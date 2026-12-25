@@ -1,4 +1,4 @@
-import { callPageFunction, hasPageFunction, pageWindow } from '../infrastructure/env';
+import { callPageFunction, hasPageFunction, windowOf } from '../infrastructure/env';
 import { normalizeInlineWhitespace } from '../utils/text';
 
 function dispatch(element: Element, type: string): void {
@@ -31,7 +31,7 @@ export function clickLikeUser(element: HTMLElement): boolean {
   }
   try {
     for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
-      element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: pageWindow() }));
+      element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: windowOf(element) }));
     }
     return true;
   } catch {
@@ -50,11 +50,10 @@ export function setNativeValue(
   input: HTMLInputElement | HTMLTextAreaElement,
   value: string,
 ): boolean {
-  const prototype =
-    input instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
+  // 用节点自己的原型找 value setter：跨 iframe 的节点 instanceof HTMLInputElement 会是 false，
+  // 而 Object.getPrototypeOf 不受 realm 影响
+  const prototype = Object.getPrototypeOf(input) as object | null;
+  const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, 'value') : undefined;
   try {
     input.focus?.();
     if (descriptor?.set) descriptor.set.call(input, value);
@@ -128,7 +127,7 @@ export function triggerSave(
       // 直接调用页面函数比点按钮更稳：学习通会把非当前空的容器设成
       // pointer-events:none，按钮点得到 DOM 但收不到真实点击
       const args = parseOnclickArgs(preferred, 'saveQuestion');
-      if (args.length >= 2 && callPageFunction('saveQuestion', args[0], args[1])) return true;
+      if (args.length >= 2 && callPageFunction('saveQuestion', preferred, args[0], args[1])) return true;
       clickLikeUser(preferred);
       return true;
     }
@@ -141,8 +140,9 @@ export function triggerSave(
  * `saveWork()`，它自己会 `syncAnswer` 把所有 UEditor 同步进隐藏域再统一 POST。
  * 逐题写完后再调一次，否则内容只留在编辑器里，刷新或关页就丢。
  */
-export function savePageWork(): boolean {
-  if (!hasPageFunction('saveWork')) return false;
+export function savePageWork(host?: Element | null): boolean {
+  // 题目在嵌套 iframe 里时，saveWork 挂在内层 window 上：按 host 所属文档找
+  if (!hasPageFunction('saveWork', host)) return false;
   // silentSuccess：不弹「保存成功」的 toast，避免盖住面板上的回填结果
-  return callPageFunction('saveWork', { silentSuccess: true });
+  return callPageFunction('saveWork', host, { silentSuccess: true });
 }

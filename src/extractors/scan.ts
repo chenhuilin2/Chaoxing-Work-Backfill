@@ -2,6 +2,7 @@ import type { ChoiceOption, QuestionKind, QuestionTarget } from '../domain/types
 import { QUESTION_KIND_LABELS } from '../domain/types';
 import { normalizeInlineWhitespace, normalizeStem } from '../utils/text';
 import { isHidden, queryAll, extractNumericId, textOf } from '../utils/dom';
+import { collectDocuments } from '../utils/frames';
 import { readBlankAnswers, readBlankSlots, readEssayAnswer, readEssaySlot } from './controls';
 import { resolveKind, parseNumberFromTitle } from './kind';
 import { readOptions } from './options';
@@ -198,4 +199,51 @@ export function scanQuestions(root: ParentNode = document): ScanResult {
 /** 页面里是否有可作答的题目（决定是否挂载面板） */
 export function hasQuestionContainers(root: ParentNode = document): boolean {
   return collectContainers(root).some((container) => !isHidden(container));
+}
+
+export interface MultiFrameScanResult extends ScanResult {
+  /** 题目实际所在的文档（用于在对应 window 上调用页面函数）；没有题目时为 null */
+  readonly frame: Document | null;
+}
+
+/**
+ * 跨同源 iframe 扫描。
+ *
+ * 章节练习 / 章节测验的题目在 3~4 层嵌套 iframe 的答题页里，面板挂在最外层窗口，
+ * 所以要把所有能访问的同源文档扫一遍再合并。外层文档若有章节标题（`#prev_title` /
+ * `.prev_title`）优先采用，否则用题目所在文档的标题。
+ */
+export function scanAllFrames(root: Document = document): MultiFrameScanResult {
+  const targets: QuestionTarget[] = [];
+  let frame: Document | null = null;
+  let pageKind: PageKind = 'unknown';
+
+  for (const doc of collectDocuments(root)) {
+    const result = scanQuestions(doc);
+    if (result.targets.length === 0) continue;
+    if (frame === null) {
+      frame = doc;
+      pageKind = result.pageKind;
+    }
+    targets.push(...result.targets);
+  }
+
+  const outerTitle = readPageTitle(root);
+  const title = outerTitle || (frame ? readPageTitle(frame) : '');
+  return { targets, title, pageKind, frame };
+}
+
+/** 任意可访问的同源文档里是否有题目容器 */
+export function hasQuestionContainersAnywhere(root: Document = document): boolean {
+  return collectDocuments(root).some((doc) => hasQuestionContainers(doc));
+}
+
+/**
+ * 是否学习通的学生学习页 / 知识卡片页：章节树或任务卡栏存在。
+ * 这类页面默认停在「视频」卡时没有任何题目 DOM，但面板仍应给出入口（点开后自动切任务卡）。
+ */
+export function isStudyShell(root: Document = document): boolean {
+  return collectDocuments(root).some(
+    (doc) => doc.querySelector('#coursetree, #prev_tab, .prev_list') !== null,
+  );
 }

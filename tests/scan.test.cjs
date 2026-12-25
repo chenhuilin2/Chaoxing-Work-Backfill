@@ -9,9 +9,17 @@ const {
   renderLabQuestion,
   installUEditorMock,
   attachIframeBody,
+  htmlToDocument,
+  attachFrameDocument,
   wireChoiceBehavior,
 } = require('./dom-setup.cjs');
-const { scanQuestions, hasQuestionContainers } = require('../.tmp/test/src/extractors/scan.js');
+const {
+  scanQuestions,
+  hasQuestionContainers,
+  scanAllFrames,
+  hasQuestionContainersAnywhere,
+  isStudyShell,
+} = require('../.tmp/test/src/extractors/scan.js');
 
 const EXPECTED_STEM = '在中国共产党历史上，第一个明确提出了“马克思主义中国化”的科学命题和重大任务的是（）。';
 
@@ -182,4 +190,47 @@ test('实验题 iframe 可写：没有 UE 实例也能识别为可填，并能�
   assert.equal(targets[0].fillable, true);
   assert.equal(targets[0].essay?.editorId, 'answer405836169');
   assert.match(targets[0].existingAnswer, /已经写过的内容/u);
+});
+
+
+test('章节练习页：学习页壳 + 嵌套 iframe 里的答题页，跨帧能扫到题目并读到章节标题', () => {
+  const outer = htmlToDocument(`
+    <div class="prev_title" title="导论1">导论1</div>
+    <div id="coursetree"><span class="posCatalog_name">导论1</span></div>
+    <div id="prev_tab"><ul class="prev_ul">
+      <li role="option" class="active" title="章节练习"><span class="spanText">章节练习</span></li>
+    </ul></div>
+    <div id="mainid"><iframe id="iframe" info="card"></iframe></div>
+  `);
+  const iframe = outer.getElementById('iframe');
+  const inner = htmlToDocument(renderWorkQuestion({ qid: '405842140' }));
+  attachFrameDocument(iframe, inner);
+
+  assert.equal(hasQuestionContainers(outer), false, '外层壳自己不该有题目容器');
+  assert.equal(hasQuestionContainersAnywhere(outer), true, '应能在同源 iframe 里找到题目');
+  assert.equal(isStudyShell(outer), true);
+  assert.equal(isStudyShell(htmlToDocument('<div class="content">课程列表</div>')), false);
+
+  const result = scanAllFrames(outer);
+  assert.equal(result.targets.length, 1);
+  assert.equal(result.targets[0].qid, '405842140');
+  assert.equal(result.targets[0].kind, 'single');
+  assert.equal(result.frame, inner, '应记录题目所在文档，回填时在它的 window 上调页面函数');
+  assert.equal(result.title, '导论1', '标题优先取外层章节名');
+});
+
+test('跨帧扫描只认同源文档：读不到 contentDocument 的 iframe 直接跳过', () => {
+  const outer = htmlToDocument('<div id="mainid"><iframe id="cross"></iframe></div>');
+  const iframe = outer.getElementById('cross');
+  Object.defineProperty(iframe, 'contentDocument', {
+    get() {
+      throw new Error('Blocked a frame with origin from accessing a cross-origin frame');
+    },
+    configurable: true,
+  });
+
+  assert.equal(hasQuestionContainersAnywhere(outer), false);
+  const result = scanAllFrames(outer);
+  assert.deepEqual(result.targets, []);
+  assert.equal(result.frame, null);
 });

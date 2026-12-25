@@ -39,9 +39,9 @@ export function readControlValue(
   control: HTMLInputElement | HTMLTextAreaElement | HTMLElement | null,
 ): string {
   if (!control) return '';
-  if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-    return normalizeInlineWhitespace(control.value ?? '');
-  }
+  // 跨 iframe 的节点 instanceof 会失败：按能力判断（input / textarea 才有 string value）
+  const value = (control as { value?: unknown }).value;
+  if (typeof value === 'string') return normalizeInlineWhitespace(value);
   return normalizeInlineWhitespace((control as HTMLElement).innerText ?? control.textContent ?? '');
 }
 
@@ -82,7 +82,7 @@ function readEditorContent(editorId: string, host?: Element | null): string {
   const body = iframeEditableBody(host);
   if (body) return htmlToText(body.innerHTML ?? '');
   if (!editorId) return '';
-  const editor = getUEditor(editorId);
+  const editor = getUEditor(editorId, host);
   if (!editor?.getContent) return '';
   try {
     return htmlToText(editor.getContent() ?? '');
@@ -178,7 +178,7 @@ export function readEssaySlot(container: Element): EssaySlot | null {
   const editorBacked = textareas.find((element) => {
     const id = element.id || element.name;
     if (id === '' || editorContainer(element) === null) return false;
-    return iframeEditableBody(element) !== null || getUEditor(id) !== null;
+    return iframeEditableBody(element) !== null || getUEditor(id, element) !== null;
   });
   if (editorBacked) {
     return {
@@ -265,7 +265,7 @@ export function writeEditorContent(editorId: string, text: string, host?: Elemen
     }
   }
 
-  const editor = getUEditor(editorId);
+  const editor = getUEditor(editorId, host);
   if (!editor?.setContent) return false;
   try {
     editor.setContent(html);
