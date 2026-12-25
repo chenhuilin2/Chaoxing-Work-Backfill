@@ -29,6 +29,14 @@ HTMLElement.prototype.blur ??= function blur() {};
 const qids = [900000101, 900000102];
 const correct = ['B', 'C'];
 const myAnswers = ['A', 'A'];
+/**
+ * 新版重做页会把选项的 data 写成打乱的混淆码（界面字母仍按顺序 A/B/C/D），
+ * 隐藏域写的是 data 码。这里复刻这种结构，解析页答案按界面字母也必须点对。
+ */
+const dataToken = [
+  { A: 'C', B: 'A', C: 'D', D: 'B' },
+  { A: 'D', B: 'C', C: 'A', D: 'B' },
+];
 
 /** 解析页（章节练习已完成后的答卷详情）：题块 + 我的答案 + 正确答案 */
 function reviewBody() {
@@ -65,7 +73,10 @@ function redoBody() {
       const options = ['A', 'B', 'C', 'D']
         .map(
           (key) =>
-            `<li onclick="addChoice(this);" qid="${qid}" qtype="0" role="radio"><label><span class="num_option choice${qid}" data="${key}">${key}</span></label><a class="after">选项${key}</a></li>`,
+            `<li onclick="addChoice(this);" qid="${qid}" qtype="0" role="radio" aria-checked="false">
+              <label class="fl before"><span class="num_option choice${qid}" data="${dataToken[index][key]}" name="answer${qid}">${key}</span></label>
+              <a class="after">选项${key}</a>
+            </li>`,
         )
         .join('');
       return `<div class="singleQuesId" id="question${qid}" data="${qid}">
@@ -133,6 +144,18 @@ assert.equal(textarea.value, autoText, '解析页内容没变时不该重复写�
 const redoDoc = parseHTML(`<!doctype html><html><head><title>章节练习</title></head><body><div id="ZyBottom">${redoBody()}</div></body></html>`).document;
 Object.defineProperty(frame, 'contentDocument', { value: redoDoc, configurable: true });
 globalThis.addChoice = () => {};
+// 复刻新版页面自己的 addChoice：选中态加在界面选项上，隐藏域写该选项的 data 混淆码
+redoDoc.querySelectorAll('li[onclick]').forEach((li) => {
+  li.addEventListener('click', () => {
+    const qid = li.getAttribute('qid');
+    const span = li.querySelector('.num_option');
+    redoDoc.querySelectorAll(`.choice${qid}`).forEach((node) => node.classList.remove('check_answer'));
+    redoDoc.querySelectorAll(`li[qid="${qid}"]`).forEach((node) => node.setAttribute('aria-checked', 'false'));
+    span.classList.add('check_answer');
+    li.setAttribute('aria-checked', 'true');
+    redoDoc.getElementById(`answer${qid}`).value = span.getAttribute('data');
+  });
+});
 
 // 再等一轮轮询：重做页没有正确答案，不能把粘贴区清空或覆盖
 await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -148,12 +171,30 @@ await new Promise((resolve) => setTimeout(resolve, 2600));
 
 assert.match(status(), /成功 2/u, `重做后回填没有全部成功：${status()}`);
 const wrong = qids
-  .map((qid, index) => ({
-    qid,
-    expected: correct[index],
-    actual: redoDoc.getElementById(`answer${qid}`)?.value ?? '',
-  }))
-  .filter((item) => item.actual !== item.expected);
-assert.deepEqual(wrong, [], `重做后填回的答案不对：${JSON.stringify(wrong)}`);
+  .map((qid, index) => {
+    const selectedSpan = redoDoc.querySelector(`.choice${qid}.check_answer`);
+    const selectedDisplay = (selectedSpan?.textContent ?? '').trim();
+    const selectedToken = selectedSpan?.getAttribute('data') ?? '';
+    const hiddenValue = redoDoc.getElementById(`answer${qid}`)?.value ?? '';
+    return {
+      qid,
+      selectedDisplay,
+      selectedToken,
+      hiddenValue,
+      expectedDisplay: correct[index],
+      expectedToken: dataToken[index][correct[index]],
+    };
+  })
+  .filter(
+    (item) =>
+      item.selectedDisplay !== item.expectedDisplay ||
+      item.selectedToken !== dataToken[qids.indexOf(item.qid)][item.expectedDisplay] ||
+      item.hiddenValue !== item.expectedToken,
+  );
+assert.deepEqual(
+  wrong,
+  [],
+  `重做后界面选中的选项或隐藏域不对（界面字母是答案字母，隐藏域应是该选项的 data 码）：${JSON.stringify(wrong)}`,
+);
 
 console.log(`解析页自动提取回归通过：读取 ${qids.length} 道正确答案进粘贴区，重做后直接回填正确`);

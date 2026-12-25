@@ -115,7 +115,7 @@ JSON 从别的窗口复制过来常被「加工」过，下面这些变形都能
 
 ## 回填与校验
 
-- **选择题**：优先 `element.click()`，让页面自己的 `addChoice` / `saveSingleSelect` 处理（含单选互斥、多选取消）；点击无效时按隐藏域 `#answer<qid>` 兜底，并在日志里标注「提交前请确认」。
+- **选择题**：优先 `element.click()`，让页面自己的 `addChoice` / `saveSingleSelect` 处理（含单选互斥、多选取消）；点击无效时按隐藏域 `#answer<qid>` 兜底，并在日志里标注「提交前请确认」。选项字母以**界面上显示的 A/B/C/D** 为准——新版答题页会把 `data` 属性写成打乱后的混淆码（如界面显示 `C` 而 `data="B"`），隐藏域跟随 `data`，脚本点击与回读校验都按界面字母对应，隐藏域兜底也写该选项的 `data` 码。
 - **填空题**：普通输入框走原生 value setter + `input/change/keyup/blur`；UEditor 走 `UE.getEditor(id).setContent()`；每个空单独触发 `saveQuestion(qid, dataId)`（试卷页是按空保存的）。
 - **简答题 / 实验题**：优先直接写 UEditor 编辑器 iframe 里的 `body[contenteditable]`（同源文档，拿不到时退回 `UE.getEditor(id).setContent`），再不行才用 textarea / contenteditable。作业页的 UEditor 把原型 `textarea#answer<qid>` 设成 `display:none` 只做提交同步，脚本认编辑器容器而不是这个隐藏域（背后真没有编辑器时不写，避免假成功）；这类页面没有按题的保存按钮，整卷写完后会调一次页面自己的 `saveWork()`（「暂时保存」）。
 - **回读校验**：每题填完立刻读回页面状态（隐藏域、`check_answer` 类、输入框值、编辑器内容），与期望值比对；不一致记为失败，不会静默放过。

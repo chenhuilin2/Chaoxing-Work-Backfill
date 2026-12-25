@@ -10,6 +10,33 @@ function sortLetters(value: string): string {
   return Array.from(new Set(value.toUpperCase().split(''))).sort().join('');
 }
 
+/**
+ * 某个选项提交时隐藏域里应写入的码。
+ *
+ * 老页面 `data` 就是选项字母；新版页面 `data` 可能是打乱后的混淆码，隐藏域跟随
+ * `data` 而不是界面字母。兜底写隐藏域时必须写这个码，不能把界面字母直接塞进去。
+ */
+function optionToken(option: ChoiceOption): string {
+  const keyed =
+    option.element.querySelector('.num_option, .num_option_dx, .option-letter, .option-index') ??
+    option.element.querySelector('span[data]');
+  const raw = normalizeInlineWhitespace(
+    keyed?.getAttribute('data') ?? keyed?.getAttribute('data-option') ?? '',
+  );
+  return raw || option.key;
+}
+
+/** 一组界面字母对应的隐藏域提交码（按字母顺序拼接，便于比较） */
+function expectedHiddenToken(target: QuestionTarget, keys: readonly string[]): string {
+  return [...new Set(keys)]
+    .map((key) => {
+      const option = target.options.find((item) => item.key === key);
+      return option ? optionToken(option) : key;
+    })
+    .sort()
+    .join('');
+}
+
 function markerFor(kind: QuestionTarget['kind']): string {
   return kind === 'multiple' ? MULTIPLE_MARKER : SINGLE_MARKER;
 }
@@ -65,7 +92,12 @@ function forceSelect(target: QuestionTarget, keys: readonly string[]): void {
 
   const hidden = hiddenInput(target);
   if (hidden) {
-    hidden.value = keys.join('');
+    hidden.value = keys
+      .map((key) => {
+        const option = target.options.find((item) => item.key === key);
+        return option ? optionToken(option) : key;
+      })
+      .join('');
     hidden.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
@@ -101,10 +133,15 @@ export function applyChoice(target: QuestionTarget, keys: readonly string[]): Ch
     else if (!shouldSelect && selected && multi) clickLikeUser(option.element);
   }
 
+  const expectedToken = expectedHiddenToken(target, expected.split(''));
   let actual = readSelectedKeys(target);
   const hiddenValue = normalizeInlineWhitespace(hiddenInput(target)?.value ?? '');
-  // 隐藏域才是提交时真正发出去的值：界面类名被改版时它通常还是对的
-  if (actual === expected || sortLetters(hiddenValue) === expected) {
+  // 隐藏域才是提交时真正发出去的值，但新版页面的隐藏域是 data 混淆码：
+  // 只有界面选中态不可识别（actual 为空）时才用它兜底，界面明明选中了别的项不能算成功
+  if (
+    actual === expected ||
+    (!actual && (sortLetters(hiddenValue) === expected || sortLetters(hiddenValue) === expectedToken))
+  ) {
     return { ok: true, actual: actual || hiddenValue, message: '' };
   }
 
@@ -112,7 +149,10 @@ export function applyChoice(target: QuestionTarget, keys: readonly string[]): Ch
   forceSelect(target, expected.split(''));
   actual = readSelectedKeys(target);
   const afterForce = normalizeInlineWhitespace(hiddenInput(target)?.value ?? '');
-  if (actual === expected || sortLetters(afterForce) === expected) {
+  if (
+    actual === expected ||
+    (!actual && (sortLetters(afterForce) === expected || sortLetters(afterForce) === expectedToken))
+  ) {
     return { ok: true, actual: actual || afterForce, message: '页面点击未生效，已按隐藏域兜底，提交前请确认' };
   }
   return { ok: false, actual, message: `期望 ${expected}，实际 ${actual || '空'}` };

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.4
+// @version      1.6.5
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；章节练习解析页自动读取正确答案到粘贴区，重做后一键回填；可选大模型直连（仅向白名单接口发送题目）
 // @author       huilin
 // @license      GPL-3.0-only

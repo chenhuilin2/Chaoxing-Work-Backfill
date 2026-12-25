@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.4
+// @version      1.6.5
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；章节练习解析页自动读取正确答案到粘贴区，重做后一键回填；可选大模型直连（仅向白名单接口发送题目）
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.4';
+    exports.APP_VERSION = '1.6.5';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -2649,19 +2649,21 @@ define("extractors/options", ["require", "exports", "utils/text", "utils/dom", "
     const KEY_SELECTOR = '.num_option, .num_option_dx, .option-letter, .option-index';
     function readKey(option, index) {
         const keyed = option.querySelector(KEY_SELECTOR) ?? option.querySelector('span[data]');
-        const raw = (0, text_3.normalizeInlineWhitespace)(keyed?.getAttribute('data') ??
-            keyed?.getAttribute('data-option') ??
-            keyed?.textContent ??
-            '');
+        // 优先读界面上真正显示的字母。新版答题页会把选项的 data 写成打乱后的混淆码
+        // （实测 `<span data="D">B</span>` / `<span data="B">C</span>`），而解析页与
+        // 答案汇总里的 A/B/C/D 指的是界面显示字母；按 data 取会点到别的选项上。
+        const visible = (0, text_3.normalizeInlineWhitespace)(keyed?.textContent ?? '');
+        const fromVisible = visible.match(/^([A-Za-z])(?:\s*[.、．:：)）]|\s|$)/u)?.[1];
+        if (fromVisible)
+            return fromVisible.toUpperCase();
+        const raw = (0, text_3.normalizeInlineWhitespace)(keyed?.getAttribute('data') ?? keyed?.getAttribute('data-option') ?? '');
         // 只认「单个字母」或「字母 + 分隔符」的形式。判断题某些版本把 data 写成
         // true/false，若按「第一个字母」去取会得到 T/F，与页面上的 A/B 完全对不上。
         const direct = raw.match(/^([A-Za-z])(?:\s*[.、．:：)）].*)?$/u)?.[1];
         if (direct)
             return direct.toUpperCase();
-        const aria = option.getAttribute('aria-label') ?? '';
-        const fromAria = aria.match(/^\s*([A-Za-z])(?:\s|$)/u)?.[1]?.toUpperCase();
-        if (fromAria)
-            return fromAria;
+        // 拿不到可见字母也没有可用 data 时，退回位置序号：界面选项字母就是按顺序排的。
+        // 不再用 aria-label：新版 aria-label 的首字母取自被打乱的 data，并非界面字母。
         return String.fromCharCode(65 + index);
     }
     /** 选项正文：试卷页在 `.answer_p`，答题页在 `a.after`，其余取整块并剥掉「A、」前缀 */
@@ -4398,11 +4400,13 @@ define("extractors/scan", ["require", "exports", "domain/types", "utils/text", "
     }
     function readExistingAnswer(container, qid, kind, options) {
         if (kind === 'single' || kind === 'multiple' || kind === 'judge') {
+            // 先看界面选中态：新版页面的隐藏域写的是被打乱的 data 混淆码，不是界面字母；
+            // 两者对不上时以界面选中的选项字母为准。识别不到选中态才退回隐藏域。
+            const selected = readSelectedKeys(options).join('');
+            if (selected)
+                return selected;
             const hidden = container.querySelector(qid ? `#answer${qid}, input[name="answer${qid}"]` : 'input[id^="answer"]');
-            const value = (0, text_9.normalizeInlineWhitespace)(hidden?.value ?? '');
-            if (value)
-                return value;
-            return readSelectedKeys(options).join('');
+            return (0, text_9.normalizeInlineWhitespace)(hidden?.value ?? '');
         }
         if (kind === 'blank')
             return (0, controls_1.readBlankAnswers)((0, controls_1.readBlankSlots)(container));
@@ -5106,6 +5110,28 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
     function sortLetters(value) {
         return Array.from(new Set(value.toUpperCase().split(''))).sort().join('');
     }
+    /**
+     * 某个选项提交时隐藏域里应写入的码。
+     *
+     * 老页面 `data` 就是选项字母；新版页面 `data` 可能是打乱后的混淆码，隐藏域跟随
+     * `data` 而不是界面字母。兜底写隐藏域时必须写这个码，不能把界面字母直接塞进去。
+     */
+    function optionToken(option) {
+        const keyed = option.element.querySelector('.num_option, .num_option_dx, .option-letter, .option-index') ??
+            option.element.querySelector('span[data]');
+        const raw = (0, text_13.normalizeInlineWhitespace)(keyed?.getAttribute('data') ?? keyed?.getAttribute('data-option') ?? '');
+        return raw || option.key;
+    }
+    /** 一组界面字母对应的隐藏域提交码（按字母顺序拼接，便于比较） */
+    function expectedHiddenToken(target, keys) {
+        return [...new Set(keys)]
+            .map((key) => {
+            const option = target.options.find((item) => item.key === key);
+            return option ? optionToken(option) : key;
+        })
+            .sort()
+            .join('');
+    }
     function markerFor(kind) {
         return kind === 'multiple' ? MULTIPLE_MARKER : SINGLE_MARKER;
     }
@@ -5159,7 +5185,12 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
         }
         const hidden = hiddenInput(target);
         if (hidden) {
-            hidden.value = keys.join('');
+            hidden.value = keys
+                .map((key) => {
+                const option = target.options.find((item) => item.key === key);
+                return option ? optionToken(option) : key;
+            })
+                .join('');
             hidden.dispatchEvent(new Event('change', { bubbles: true }));
         }
     }
@@ -5187,17 +5218,21 @@ define("fill/choice", ["require", "exports", "utils/text", "fill/dom-actions"], 
             else if (!shouldSelect && selected && multi)
                 (0, dom_actions_1.clickLikeUser)(option.element);
         }
+        const expectedToken = expectedHiddenToken(target, expected.split(''));
         let actual = readSelectedKeys(target);
         const hiddenValue = (0, text_13.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
-        // 隐藏域才是提交时真正发出去的值：界面类名被改版时它通常还是对的
-        if (actual === expected || sortLetters(hiddenValue) === expected) {
+        // 隐藏域才是提交时真正发出去的值，但新版页面的隐藏域是 data 混淆码：
+        // 只有界面选中态不可识别（actual 为空）时才用它兜底，界面明明选中了别的项不能算成功
+        if (actual === expected ||
+            (!actual && (sortLetters(hiddenValue) === expected || sortLetters(hiddenValue) === expectedToken))) {
             return { ok: true, actual: actual || hiddenValue, message: '' };
         }
         // 页面没有绑定 onclick（或 handler 失效）时用隐藏域兜底
         forceSelect(target, expected.split(''));
         actual = readSelectedKeys(target);
         const afterForce = (0, text_13.normalizeInlineWhitespace)(hiddenInput(target)?.value ?? '');
-        if (actual === expected || sortLetters(afterForce) === expected) {
+        if (actual === expected ||
+            (!actual && (sortLetters(afterForce) === expected || sortLetters(afterForce) === expectedToken))) {
             return { ok: true, actual: actual || afterForce, message: '页面点击未生效，已按隐藏域兜底，提交前请确认' };
         }
         return { ok: false, actual, message: `期望 ${expected}，实际 ${actual || '空'}` };

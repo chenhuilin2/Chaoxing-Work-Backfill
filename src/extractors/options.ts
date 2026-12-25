@@ -24,11 +24,15 @@ const KEY_SELECTOR = '.num_option, .num_option_dx, .option-letter, .option-index
 
 function readKey(option: Element, index: number): string {
   const keyed = option.querySelector(KEY_SELECTOR) ?? option.querySelector('span[data]');
+  // 优先读界面上真正显示的字母。新版答题页会把选项的 data 写成打乱后的混淆码
+  // （实测 `<span data="D">B</span>` / `<span data="B">C</span>`），而解析页与
+  // 答案汇总里的 A/B/C/D 指的是界面显示字母；按 data 取会点到别的选项上。
+  const visible = normalizeInlineWhitespace(keyed?.textContent ?? '');
+  const fromVisible = visible.match(/^([A-Za-z])(?:\s*[.、．:：)）]|\s|$)/u)?.[1];
+  if (fromVisible) return fromVisible.toUpperCase();
+
   const raw = normalizeInlineWhitespace(
-    keyed?.getAttribute('data') ??
-      keyed?.getAttribute('data-option') ??
-      keyed?.textContent ??
-      '',
+    keyed?.getAttribute('data') ?? keyed?.getAttribute('data-option') ?? '',
   );
 
   // 只认「单个字母」或「字母 + 分隔符」的形式。判断题某些版本把 data 写成
@@ -36,10 +40,8 @@ function readKey(option: Element, index: number): string {
   const direct = raw.match(/^([A-Za-z])(?:\s*[.、．:：)）].*)?$/u)?.[1];
   if (direct) return direct.toUpperCase();
 
-  const aria = option.getAttribute('aria-label') ?? '';
-  const fromAria = aria.match(/^\s*([A-Za-z])(?:\s|$)/u)?.[1]?.toUpperCase();
-  if (fromAria) return fromAria;
-
+  // 拿不到可见字母也没有可用 data 时，退回位置序号：界面选项字母就是按顺序排的。
+  // 不再用 aria-label：新版 aria-label 的首字母取自被打乱的 data，并非界面字母。
   return String.fromCharCode(65 + index);
 }
 

@@ -92,12 +92,14 @@ function readExistingAnswer(
   options: readonly ChoiceOption[],
 ): string {
   if (kind === 'single' || kind === 'multiple' || kind === 'judge') {
+    // 先看界面选中态：新版页面的隐藏域写的是被打乱的 data 混淆码，不是界面字母；
+    // 两者对不上时以界面选中的选项字母为准。识别不到选中态才退回隐藏域。
+    const selected = readSelectedKeys(options).join('');
+    if (selected) return selected;
     const hidden = container.querySelector<HTMLInputElement>(
       qid ? `#answer${qid}, input[name="answer${qid}"]` : 'input[id^="answer"]',
     );
-    const value = normalizeInlineWhitespace(hidden?.value ?? '');
-    if (value) return value;
-    return readSelectedKeys(options).join('');
+    return normalizeInlineWhitespace(hidden?.value ?? '');
   }
   if (kind === 'blank') return readBlankAnswers(readBlankSlots(container));
   return readEssayAnswer(readEssaySlot(container));
