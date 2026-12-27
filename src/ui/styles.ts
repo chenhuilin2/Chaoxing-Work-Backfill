@@ -269,6 +269,9 @@ button, input, select, textarea { font: inherit; }
 /* 页名只做定位，不跟主面板标题抢：小号、次级色 */
 .cwb-settings-title { font-size: 12px; font-weight: 500; color: var(--fg-dim); }
 .cwb-settings-body { display: flex; flex-direction: column; gap: 9px; }
+/* 未启用 AI 答题时，主界面的 AI 区块与设置页的接口参数都整块收起 */
+[data-role="ai-main"][hidden], .cwb-ai-fields[hidden] { display: none; }
+.cwb-ai-fields { display: flex; flex-direction: column; gap: 9px; }
 /* 分组小标题：把「延时/跳过已答」和「拖动/位置」这类不同性质的东西分开 */
 .cwb-group-title { margin: 2px 0 -1px; font-size: 11px; font-weight: 650; color: var(--fg-dim); }
 

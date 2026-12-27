@@ -170,11 +170,17 @@
       fillAnswers();
     }
 
-    // ?ai=1 打开设置页看接口字段；?ai=ok 填好 Key 回主界面看提示是否消失；
-    // ?ai=bad 填一个白名单外的地址，验证会亮红字
+    // ?ai=1 打开设置页看接口字段（未启用时只留开关）；
+    // ?ai=on 启用并停在设置页看展开的字段；?ai=ok/?ai=main 启用后回主界面；?ai=bad 填一个白名单外的地址，验证会亮红字
     if (query.has('ai')) {
-      if (query.get('ai') !== 'ok') clickSettings();
-      if (query.get('ai') === 'ok') {
+      var aiMode = query.get('ai');
+      if (aiMode === 'ok' || aiMode === 'on' || aiMode === 'main') {
+        var enableInput = root.querySelector('[data-setting="aiEnabled"]');
+        enableInput.checked = true;
+        enableInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (aiMode !== 'ok' && aiMode !== 'main') clickSettings();
+      if (aiMode === 'ok') {
         var keyInput = root.querySelector('[data-setting="aiKey"]');
         keyInput.value = 'sk-demo-1234567890';
         keyInput.dispatchEvent(new Event('input', { bubbles: true }));

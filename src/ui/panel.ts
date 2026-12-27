@@ -86,13 +86,16 @@ function template(): string {
         <button class="cwb-button" type="button" data-action="pick-file">导入文件</button>
       </div>
 
-      <!-- 另一条作答路径：不粘贴、直接让模型给出答案。会联网，所以单独分隔并注明 -->
-      <div class="cwb-divider"><span>或者让 AI 直接作答（需联网）</span></div>
+      <!-- 另一条作答路径：不粘贴、直接让模型给出答案。会联网，所以单独分隔并注明；
+           未在设置里勾选「启用 AI 答题」时整块不显示，避免把用不到的功能堆在主界面 -->
+      <div data-role="ai-main" hidden>
+        <div class="cwb-divider"><span>或者让 AI 直接作答（需联网）</span></div>
 
-      <div class="cwb-row">
-        <button class="cwb-button" type="button" data-action="run-ai">AI 直连答题</button>
+        <div class="cwb-row">
+          <button class="cwb-button" type="button" data-action="run-ai">AI 直连答题</button>
+        </div>
+        <p class="cwb-note" data-role="ai-hint" data-kind="warn" hidden></p>
       </div>
-      <p class="cwb-note" data-role="ai-hint" data-kind="warn" hidden></p>
 
       <div class="cwb-plans">
         <div class="cwb-plan-grid" data-role="plans">
@@ -140,6 +143,8 @@ function template(): string {
 
       <div class="cwb-settings-body">
         <label class="cwb-check"><input data-setting="aiEnabled" type="checkbox" /><span>启用 AI 答题</span></label>
+        <!-- 不启用时接口参数也收起来：勾选后才展开，设置页只留一个开关 -->
+        <div class="cwb-ai-fields" data-role="ai-fields" hidden>
         <label class="cwb-field"><span>接口地址（OpenAI 兼容）</span>
           <input class="cwb-input" data-setting="aiEndpoint" type="text" spellcheck="false" />
         </label>
@@ -156,6 +161,7 @@ function template(): string {
         </div>
         <p class="cwb-note">每批题数：一次请求打包几道题。题多时调小，回答更短、不易被截断或超时；题少可直接填实际题数，一次发完。</p>
         <p class="cwb-note" data-role="ai-endpoint-note" data-kind="info"></p>
+        </div>
       </div>
     </section>
 
@@ -619,6 +625,7 @@ export class Panel {
           this.applyPosition((target as HTMLInputElement).checked ? loadPanelPosition() : null);
         }
         if (target.matches('[data-setting="aiEnabled"]')) {
+          this.syncAiVisibility();
           this.syncAiHint();
           this.syncAiButton();
         }
@@ -776,6 +783,7 @@ export class Panel {
     setChecked('rememberPanelPosition', settings.rememberPanelPosition);
     this.syncDragCursor();
     this.syncAiEndpointNote();
+    this.syncAiVisibility();
     this.syncAiHint();
     this.syncAiButton();
   }
@@ -789,6 +797,18 @@ export class Panel {
   }
 
   /**
+   * AI 相关组件的显隐：没勾选「启用 AI 答题」时，主界面的 AI 直连区块（分隔线 + 按钮 + 提示）
+   * 和设置页里的接口参数都不显示，只留一个启用开关；勾选后立即出现。
+   */
+  private syncAiVisibility(): void {
+    const enabled = this.readChecked('aiEnabled');
+    const main = this.root.querySelector<HTMLElement>('[data-role="ai-main"]');
+    if (main) main.hidden = !enabled;
+    const fields = this.root.querySelector<HTMLElement>('[data-role="ai-fields"]');
+    if (fields) fields.hidden = !enabled;
+  }
+
+  /**
    * 主界面上「AI 直连答题」下面那行小字：配置齐了就不占位，缺什么才提示并指向齿轮。
    * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号；先看是否启用，再看 Key 与接口地址。
    */
@@ -796,26 +816,28 @@ export class Panel {
     const hint = this.root.querySelector<HTMLElement>('[data-role="ai-hint"]');
     if (!hint) return;
 
-    const enabled = this.readChecked('aiEnabled');
+    // 未启用时整块 AI 区块都不显示，提示自然也不该占内容
+    if (!this.readChecked('aiEnabled')) {
+      hint.textContent = '';
+      hint.hidden = true;
+      return;
+    }
+
     const endpoint = checkAiEndpoint(this.readInput('aiEndpoint'));
-    const missing = !enabled
-      ? '未启用 AI 答题'
-      : !this.readInput('aiKey')
-        ? '未填 API Key'
-        : endpoint.ok
-          ? ''
-          : endpoint.reason?.includes('还没有填写')
-            ? '未填接口地址'
-            : '接口地址需修正';
+    const missing = !this.readInput('aiKey')
+      ? '未填 API Key'
+      : endpoint.ok
+        ? ''
+        : endpoint.reason?.includes('还没有填写')
+          ? '未填接口地址'
+          : '接口地址需修正';
 
     if (!missing) {
       hint.textContent = '';
       hint.hidden = true;
       return;
     }
-    hint.textContent = !enabled
-      ? `${missing}，点右上角设置（齿轮）勾选「启用 AI 答题」`
-      : `${missing}，点右上角设置（齿轮）填写`;
+    hint.textContent = `${missing}，点右上角设置（齿轮）填写`;
     hint.hidden = false;
   }
 

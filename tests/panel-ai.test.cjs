@@ -91,34 +91,39 @@ test('「启用 AI 答题」是设置页里的勾选项，默认关闭', () => {
   );
 });
 
-test('未启用 AI 答题时按钮置灰，填了 Key 也点不了；勾选后恢复', () => {
-  const { shadow, panel, hint } = setup({
+test('未启用 AI 答题时主界面不显示 AI 组件、设置页不展开接口参数；勾选后出现', () => {
+  const { shadow, hint } = setup({
     ...baseSettings,
     aiEnabled: false,
     aiKey: 'sk-demo',
   });
+  const main = shadow.querySelector('[data-role="ai-main"]');
+  const fields = shadow.querySelector('[data-role="ai-fields"]');
   const button = shadow.querySelector('[data-action="run-ai"]');
-  assert.equal(button.disabled, true, '未启用时按钮应置灰');
-  assert.equal(button.dataset.locked, 'true');
-  assert.match(button.title, /启用 AI 答题/u, '应提示启用开关');
-  assert.equal(hint.hidden, false);
-  assert.match(hint.textContent, /未启用 AI 答题/u);
-  assert.match(hint.textContent, /齿轮|设置/u);
+  assert.equal(main.hidden, true, '未启用时主界面 AI 区块应隐藏');
+  assert.equal(fields.hidden, true, '未启用时设置页接口参数应隐藏');
+  assert.equal(hint.hidden, true, '未启用时不应显示「未启用」提示');
+  assert.ok(main.contains(shadow.querySelector('.cwb-divider')), '分隔线应随 AI 区块一并隐藏');
+  assert.ok(main.contains(button), 'AI 直连按钮应随 AI 区块一并隐藏');
+  assert.ok(main.contains(hint), '提示文字应随 AI 区块一并隐藏');
 
-  // 在设置页勾选「启用 AI 答题」→ 立即恢复可点、提示消失
+  // 设置页勾选「启用 AI 答题」→ 主界面区块与接口参数立即出现，且按钮可点、提示消失
   const toggle = shadow.querySelector('[data-setting="aiEnabled"]');
   toggle.checked = true;
   toggle.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(main.hidden, false, '启用后主界面 AI 区块应出现');
+  assert.equal(fields.hidden, false, '启用后接口参数应展开');
   assert.equal(button.disabled, false, '启用且有 Key 后应可点');
   assert.equal(button.dataset.locked, 'false');
   assert.equal(hint.hidden, true);
 
-  // 取消勾选 → 再次置灰、提示恢复
+  // 取消勾选 → 重新全部收起
   toggle.checked = false;
   toggle.dispatchEvent(new Event('change', { bubbles: true }));
-  assert.equal(button.disabled, true, '取消启用后应重新置灰');
-  assert.equal(hint.hidden, false);
-  assert.match(hint.textContent, /未启用 AI 答题/u);
+  assert.equal(main.hidden, true, '取消启用后主界面 AI 区块应再次隐藏');
+  assert.equal(fields.hidden, true, '取消启用后接口参数应再次隐藏');
+  assert.equal(button.disabled, true, '取消启用后按钮仍保持禁用');
+  assert.equal(hint.hidden, true);
 });
 
 test('启用开关会随设置保存与回读', () => {

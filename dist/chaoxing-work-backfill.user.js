@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         超星学习通 答案回填助手
 // @namespace    https://github.com/chenhuilin2/chaoxing-work-backfill
-// @version      1.6.5
+// @version      1.6.6
 // @description  在学习通作业/考试/章节测验答题页自动回填答案：粘贴答案、导入题库在本地完成；章节练习解析页自动读取正确答案到粘贴区，重做后一键回填；可选大模型直连（仅向白名单接口发送题目）
 // @author       huilin
 // @license      GPL-3.0-only
@@ -76,7 +76,7 @@
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.STORAGE_PREFIX = exports.UI_HOST_ID = exports.APP_VERSION = exports.APP_NAME = void 0;
     exports.APP_NAME = '学习通答案回填';
-    exports.APP_VERSION = '1.6.5';
+    exports.APP_VERSION = '1.6.6';
     exports.UI_HOST_ID = 'chaoxing-work-backfill-root';
     exports.STORAGE_PREFIX = 'cwb:';
 });
@@ -5990,6 +5990,9 @@ button, input, select, textarea { font: inherit; }
 /* 页名只做定位，不跟主面板标题抢：小号、次级色 */
 .cwb-settings-title { font-size: 12px; font-weight: 500; color: var(--fg-dim); }
 .cwb-settings-body { display: flex; flex-direction: column; gap: 9px; }
+/* 未启用 AI 答题时，主界面的 AI 区块与设置页的接口参数都整块收起 */
+[data-role="ai-main"][hidden], .cwb-ai-fields[hidden] { display: none; }
+.cwb-ai-fields { display: flex; flex-direction: column; gap: 9px; }
 /* 分组小标题：把「延时/跳过已答」和「拖动/位置」这类不同性质的东西分开 */
 .cwb-group-title { margin: 2px 0 -1px; font-size: 11px; font-weight: 650; color: var(--fg-dim); }
 
@@ -6060,13 +6063,16 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
         <button class="cwb-button" type="button" data-action="pick-file">导入文件</button>
       </div>
 
-      <!-- 另一条作答路径：不粘贴、直接让模型给出答案。会联网，所以单独分隔并注明 -->
-      <div class="cwb-divider"><span>或者让 AI 直接作答（需联网）</span></div>
+      <!-- 另一条作答路径：不粘贴、直接让模型给出答案。会联网，所以单独分隔并注明；
+           未在设置里勾选「启用 AI 答题」时整块不显示，避免把用不到的功能堆在主界面 -->
+      <div data-role="ai-main" hidden>
+        <div class="cwb-divider"><span>或者让 AI 直接作答（需联网）</span></div>
 
-      <div class="cwb-row">
-        <button class="cwb-button" type="button" data-action="run-ai">AI 直连答题</button>
+        <div class="cwb-row">
+          <button class="cwb-button" type="button" data-action="run-ai">AI 直连答题</button>
+        </div>
+        <p class="cwb-note" data-role="ai-hint" data-kind="warn" hidden></p>
       </div>
-      <p class="cwb-note" data-role="ai-hint" data-kind="warn" hidden></p>
 
       <div class="cwb-plans">
         <div class="cwb-plan-grid" data-role="plans">
@@ -6114,6 +6120,8 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
 
       <div class="cwb-settings-body">
         <label class="cwb-check"><input data-setting="aiEnabled" type="checkbox" /><span>启用 AI 答题</span></label>
+        <!-- 不启用时接口参数也收起来：勾选后才展开，设置页只留一个开关 -->
+        <div class="cwb-ai-fields" data-role="ai-fields" hidden>
         <label class="cwb-field"><span>接口地址（OpenAI 兼容）</span>
           <input class="cwb-input" data-setting="aiEndpoint" type="text" spellcheck="false" />
         </label>
@@ -6130,6 +6138,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
         </div>
         <p class="cwb-note">每批题数：一次请求打包几道题。题多时调小，回答更短、不易被截断或超时；题少可直接填实际题数，一次发完。</p>
         <p class="cwb-note" data-role="ai-endpoint-note" data-kind="info"></p>
+        </div>
       </div>
     </section>
 
@@ -6568,6 +6577,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
                         this.applyPosition(target.checked ? (0, settings_1.loadPanelPosition)() : null);
                     }
                     if (target.matches('[data-setting="aiEnabled"]')) {
+                        this.syncAiVisibility();
                         this.syncAiHint();
                         this.syncAiButton();
                     }
@@ -6725,6 +6735,7 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             setChecked('rememberPanelPosition', settings.rememberPanelPosition);
             this.syncDragCursor();
             this.syncAiEndpointNote();
+            this.syncAiVisibility();
             this.syncAiHint();
             this.syncAiButton();
         }
@@ -6735,6 +6746,19 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             return this.root.querySelector(`[data-setting="${name}"]`)?.checked ?? false;
         }
         /**
+         * AI 相关组件的显隐：没勾选「启用 AI 答题」时，主界面的 AI 直连区块（分隔线 + 按钮 + 提示）
+         * 和设置页里的接口参数都不显示，只留一个启用开关；勾选后立即出现。
+         */
+        syncAiVisibility() {
+            const enabled = this.readChecked('aiEnabled');
+            const main = this.root.querySelector('[data-role="ai-main"]');
+            if (main)
+                main.hidden = !enabled;
+            const fields = this.root.querySelector('[data-role="ai-fields"]');
+            if (fields)
+                fields.hidden = !enabled;
+        }
+        /**
          * 主界面上「AI 直连答题」下面那行小字：配置齐了就不占位，缺什么才提示并指向齿轮。
          * 配置本身搬进设置页后，这里是唯一的「能不能直连」信号；先看是否启用，再看 Key 与接口地址。
          */
@@ -6742,25 +6766,26 @@ define("ui/panel", ["require", "exports", "app-config", "infrastructure/settings
             const hint = this.root.querySelector('[data-role="ai-hint"]');
             if (!hint)
                 return;
-            const enabled = this.readChecked('aiEnabled');
+            // 未启用时整块 AI 区块都不显示，提示自然也不该占内容
+            if (!this.readChecked('aiEnabled')) {
+                hint.textContent = '';
+                hint.hidden = true;
+                return;
+            }
             const endpoint = (0, hosts_2.checkAiEndpoint)(this.readInput('aiEndpoint'));
-            const missing = !enabled
-                ? '未启用 AI 答题'
-                : !this.readInput('aiKey')
-                    ? '未填 API Key'
-                    : endpoint.ok
-                        ? ''
-                        : endpoint.reason?.includes('还没有填写')
-                            ? '未填接口地址'
-                            : '接口地址需修正';
+            const missing = !this.readInput('aiKey')
+                ? '未填 API Key'
+                : endpoint.ok
+                    ? ''
+                    : endpoint.reason?.includes('还没有填写')
+                        ? '未填接口地址'
+                        : '接口地址需修正';
             if (!missing) {
                 hint.textContent = '';
                 hint.hidden = true;
                 return;
             }
-            hint.textContent = !enabled
-                ? `${missing}，点右上角设置（齿轮）勾选「启用 AI 答题」`
-                : `${missing}，点右上角设置（齿轮）填写`;
+            hint.textContent = `${missing}，点右上角设置（齿轮）填写`;
             hint.hidden = false;
         }
         /** 控制器报错时把用户送到设置页：接口配置已经全都在那一页里 */
